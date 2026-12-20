@@ -36,7 +36,11 @@ from lcms_toolkit.chemistry.chemdraw import read_chemdraw, render_molecule_png
 from lcms_toolkit.plotting.settings import PlotSettings, matplotlib_linestyle, scienceplot_styles
 from lcms_toolkit.plotting.ticks import tick_values, tick_label
 from lcms_toolkit.plotting.markers import MARKERS, resolve_marker
-from lcms_toolkit.plotting.mpl_renderer import general_mpl_kwargs
+from lcms_toolkit.plotting.mpl_renderer import (
+    general_mpl_kwargs, apply_publication_axes, publication_font_size,
+    publication_legend_kwargs,
+)
+from lcms_toolkit.plotting.qt_export import export_visible_qt_plot, normalized_save_path
 from lcms_toolkit.plotting.zoom import zoom_range
 from lcms_toolkit.plotting.overlay import overlay_display_traces
 from lcms_toolkit.analysis.annotations import nearest_peak, annotation_label, strongest_local_peaks
@@ -510,9 +514,13 @@ class MainWindow(QtWidgets.QMainWindow):
         wheel_note = QtWidgets.QLabel("Wheel: Y scale"); wheel_note.setToolTip("Mouse wheel changes only the displayed Y/intensity scale; it does not alter X or numerical data")
         self.add_overlay_btn = QtWidgets.QPushButton("Add to overlay")
         self.overlay_toggle_btn = QtWidgets.QPushButton("Show overlay"); self.overlay_toggle_btn.setCheckable(True)
-        self.plot_settings_btn = QtWidgets.QPushButton("Plot settings"); self.export_plot_btn = QtWidgets.QPushButton("Export plot")
+        self.plot_settings_btn = QtWidgets.QPushButton("Plot settings")
+        self.export_qt_btn = QtWidgets.QPushButton("Export current view")
+        self.export_qt_btn.setToolTip("Save the exact visible Qt zoom, labels, and annotations as high-resolution PNG or vector SVG")
+        self.export_plot_btn = QtWidgets.QPushButton("Export publication figure")
+        self.export_plot_btn.setToolTip("Rebuild full-resolution data in Matplotlib using your chosen SciencePlots style; PNG/PDF/SVG/TIFF")
         toolbar.addWidget(self.zoom_btn); toolbar.addWidget(self.pan_btn); toolbar.addWidget(self.reset_view_btn); toolbar.addWidget(self.auto_y_btn); toolbar.addWidget(wheel_note)
-        toolbar.addSpacing(8); toolbar.addWidget(self.add_overlay_btn); toolbar.addWidget(self.overlay_toggle_btn); toolbar.addStretch(1); toolbar.addWidget(self.plot_settings_btn); toolbar.addWidget(self.export_plot_btn)
+        toolbar.addSpacing(8); toolbar.addWidget(self.add_overlay_btn); toolbar.addWidget(self.overlay_toggle_btn); toolbar.addStretch(1); toolbar.addWidget(self.plot_settings_btn); toolbar.addWidget(self.export_qt_btn); toolbar.addWidget(self.export_plot_btn)
         p_layout.addLayout(toolbar)
 
         self.view_box = IntensityScaleViewBox()
@@ -533,6 +541,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.hplc_graphics.setToolTip("LC/DAD: Ctrl+click defines a chromatographic peak. Drag RT selection when enabled. Double-click resets all synchronized plots.")
         self.plot_stack.addWidget(self.hplc_graphics)
         p_layout.addWidget(self.plot_stack,1); right_split.addWidget(plot_wrap)
+        # Replace the pyqtgraph version-dependent context menu exporter with
+        # our own high-DPI PNG / vector-SVG path for both Qt plot containers.
+        for export_view in (self.plot, self.hplc_graphics):
+            export_view.viewport().installEventFilter(self)
         self.plot.getViewBox().sigXRangeChanged.connect(lambda *_: self._schedule_auto_peak_labels())
         self.hplc_graphics.scene().sigMouseClicked.connect(self._hplc_mouse_clicked)
 
@@ -606,7 +618,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.seq_add_btn.clicked.connect(self._append_sequence_aa); self.seq_clear_btn.clicked.connect(lambda: self.sequence_edit.clear()); self.sequence_calc_btn.clicked.connect(self._apply_sequence); self.sequence_edit.returnPressed.connect(self._apply_sequence)
         self.chemdraw_btn.clicked.connect(self._load_chemdraw)
         self.run_oligo_btn.clicked.connect(self._run_oligohunter); self.oligo_help_btn.clicked.connect(lambda: self.tabs.setCurrentWidget(self.oligo_help_text)); self.export_results_btn.clicked.connect(self._export_results)
-        self.plot_settings_btn.clicked.connect(self._edit_plot_settings); self.export_plot_btn.clicked.connect(self._export_plot); self.zoom_btn.clicked.connect(self._activate_zoom_mode); self.pan_btn.clicked.connect(self._activate_pan_mode); self.reset_view_btn.clicked.connect(self._reset_plot_view); self.auto_y_btn.clicked.connect(self._auto_y_visible)
+        self.plot_settings_btn.clicked.connect(self._edit_plot_settings); self.export_qt_btn.clicked.connect(self._export_current_view); self.export_plot_btn.clicked.connect(self._export_plot); self.zoom_btn.clicked.connect(self._activate_zoom_mode); self.pan_btn.clicked.connect(self._activate_pan_mode); self.reset_view_btn.clicked.connect(self._reset_plot_view); self.auto_y_btn.clicked.connect(self._auto_y_visible)
         self.add_overlay_btn.clicked.connect(self._add_current_to_overlay); self.overlay_toggle_btn.toggled.connect(self._toggle_overlay); self.overlay_norm_combo.currentIndexChanged.connect(self._redraw_if_overlay); self.overlay_offset_spin.valueChanged.connect(self._redraw_if_overlay); self.overlay_remove_btn.clicked.connect(self._remove_overlay_selected); self.overlay_clear_btn.clicked.connect(self._clear_overlay); self.overlay_edit_btn.clicked.connect(self._edit_selected_overlay_trace); self.overlay_table.itemChanged.connect(self._overlay_item_changed); self.overlay_table.cellDoubleClicked.connect(self._overlay_cell_double_clicked)
         self.results_table.itemSelectionChanged.connect(self._highlight_selected_oligomer); self.column_preset_combo.currentTextChanged.connect(self._apply_column_preset); self.choose_columns_btn.clicked.connect(self._choose_result_columns); self.annotate_oligo_btn.clicked.connect(self._annotate_selected_oligomers)
         self.define_peak_btn.clicked.connect(self._define_peak_by_dialog); self.annotate_defined_btn.clicked.connect(self._annotate_selected_defined_peaks); self.remove_defined_btn.clicked.connect(self._remove_selected_defined_peaks); self.clear_defined_btn.clicked.connect(self._clear_defined_peaks); self.defined_peak_table.itemChanged.connect(self._defined_peak_item_changed)
@@ -1555,14 +1567,18 @@ class MainWindow(QtWidgets.QMainWindow):
         return overlay_display_traces(self.overlay_traces,normalize=norm,vertical_offset=self.overlay_offset_spin.value())
 
     def _current_xy(self):
+        # Overlay is an independent plotting state. Check it before the
+        # underlying data mode: otherwise a General Plot overlay can be
+        # rejected when the current source-table selection is empty, even
+        # though visible overlay traces are present.
+        if self.overlay_active:
+            traces=self._overlay_prepared()
+            if not traces:return None
+            x=np.concatenate([t.x for t in traces]); y=np.concatenate([t.y for t in traces]); return x,y,traces[0].kind
         if self.data_mode=="GENERAL":
             traces=self._prepared_general_traces()
             if not traces:return None
             return np.concatenate([tr.x for tr,_y in traces]),np.concatenate([y for _tr,y in traces]),"GENERAL"
-        if self.overlay_active:
-            traces=self._overlay_prepared();
-            if not traces:return None
-            x=np.concatenate([t.x for t in traces]); y=np.concatenate([t.y for t in traces]); return x,y,traces[0].kind
         if self.data_mode=="HPLC":
             traces=self._visible_chromatogram_traces()
             if traces:
@@ -2547,19 +2563,65 @@ class MainWindow(QtWidgets.QMainWindow):
         color = self._general_display_color(tr, theme)
         return general_mpl_kwargs(tr, self.plot_settings, color, theme["line_scale"])
 
+    def eventFilter(self, watched, event):
+        if event.type() == QtCore.QEvent.Type.ContextMenu:
+            if watched is self.plot.viewport() or watched is self.hplc_graphics.viewport():
+                self._plot_export_context_menu(event.globalPos())
+                return True
+        return super().eventFilter(watched, event)
+
+    def _plot_export_context_menu(self, global_pos):
+        menu = QtWidgets.QMenu(self)
+        snapshot = menu.addAction("Export visible Qt plot (PNG / SVG)…")
+        publication = menu.addAction("Export publication figure (PNG / SVG / PDF / TIFF)…")
+        menu.addSeparator()
+        reset = menu.addAction("Reset plot view")
+        selected = menu.exec(global_pos)
+        if selected is snapshot:
+            self._export_current_view()
+        elif selected is publication:
+            self._export_plot()
+        elif selected is reset:
+            self._reset_plot_view()
+
+    def _export_current_view(self):
+        """Export exactly the current Qt viewport, not a re-created data figure."""
+        if self._current_xy() is None:
+            QtWidgets.QMessageBox.information(self, "No plot", "Load or select a trace before exporting.")
+            return
+        path, selected_filter = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Export current Qt view", "current_view.png",
+            "High-resolution PNG (*.png);;Vector SVG (*.svg)")
+        if not path:
+            return
+        try:
+            path = str(normalized_save_path(path, selected_filter, (".png", ".svg")))
+            view = self.plot_stack.currentWidget()
+            saved = export_visible_qt_plot(
+                view, path,
+                width_inches=self.plot_settings.figure_width,
+                dpi=self.plot_settings.export_dpi,
+                background=self.plot_settings.background_color,
+            )
+            self.statusBar().showMessage(f"Saved visible Qt plot: {saved}", 10000)
+        except Exception as exc:
+            self._show_error(exc)
+
     def _export_plot(self):
         if self._current_xy() is None:return
         default="overlay.png" if self.overlay_active else ("general_plot.png" if self.data_mode=="GENERAL" else ("chromatogram.png" if self.data_mode=="HPLC" else "spectrum.png"))
-        path,_=QtWidgets.QFileDialog.getSaveFileName(self,"Export plot",default,"PNG (*.png);;PDF (*.pdf);;SVG (*.svg);;TIFF (*.tiff *.tif)")
+        path,selected_filter=QtWidgets.QFileDialog.getSaveFileName(self,"Export publication figure",default,"PNG (*.png);;PDF (*.pdf);;SVG (*.svg);;TIFF (*.tiff *.tif)")
         if not path:return
         try:
+            path = str(normalized_save_path(path, selected_filter, (".png", ".pdf", ".svg", ".tiff", ".tif")))
             import contextlib
             import matplotlib.pyplot as plt
-            styles=scienceplot_styles(self.plot_settings.science_style,self.plot_settings.use_no_latex);style_context=contextlib.nullcontext()
+            styles=scienceplot_styles(self.plot_settings.science_style,self.plot_settings.use_no_latex);style_context=contextlib.nullcontext();style_enabled=False
             if styles:
                 try:
                     import scienceplots  # noqa: F401
                     style_context=plt.style.context(styles)
+                    style_enabled=True
                 except Exception as exc:
                     QtWidgets.QMessageBox.warning(self, "SciencePlots not active",
                         f"Selected {self.plot_settings.science_style}, but SciencePlots could not be loaded:\n{exc}\n\nExport will use the toolkit style instead. Install SciencePlots into the active Spyder environment.")
@@ -2570,17 +2632,17 @@ class MainWindow(QtWidgets.QMainWindow):
                     if separate:
                         fig,axs=plt.subplots(len(prepared),1,sharex=True,figsize=(ps.figure_width,max(ps.figure_height,2.2*len(prepared))),squeeze=False);axes=[a for a in axs[:,0]]
                         for ax,(tr,y) in zip(axes,prepared):
-                            ax.plot(tr.x,y,**self._general_mpl_kwargs(tr),label=tr.name);ax.set_ylabel(tr.y_label,fontsize=ps.font_size);ax.set_title(tr.name,fontsize=max(8,ps.font_size))
-                        axes[-1].set_xlabel(ps.xlabel or prepared[0][0].x_label,fontsize=ps.font_size)
+                            ax.plot(tr.x,y,**self._general_mpl_kwargs(tr),label=tr.name);ax.set_ylabel(tr.y_label,fontsize=publication_font_size(ps,"font_size",style_enabled));ax.set_title(tr.name,fontsize=max(8,ps.font_size))
+                        axes[-1].set_xlabel(ps.xlabel or prepared[0][0].x_label,fontsize=publication_font_size(ps,"font_size",style_enabled))
                     else:
                         fig,ax=plt.subplots(figsize=(ps.figure_width,ps.figure_height));axes=[ax]
                         for tr,y in prepared:ax.plot(tr.x,y,**self._general_mpl_kwargs(tr),label=tr.name)
-                        ax.set_title(ps.title or "General plot",fontsize=ps.title_font_size);ax.set_xlabel(ps.xlabel or prepared[0][0].x_label,fontsize=ps.font_size);ax.set_ylabel(ps.ylabel or prepared[0][0].y_label,fontsize=ps.font_size)
-                        if ps.legend_visible:ax.legend(loc=ps.legend_location,fontsize=ps.legend_font_size)
+                        ax.set_title(ps.title or "General plot",fontsize=publication_font_size(ps,"title_font_size",style_enabled));ax.set_xlabel(ps.xlabel or prepared[0][0].x_label,fontsize=publication_font_size(ps,"font_size",style_enabled));ax.set_ylabel(ps.ylabel or prepared[0][0].y_label,fontsize=publication_font_size(ps,"font_size",style_enabled))
+                        if ps.legend_visible:ax.legend(loc=ps.legend_location,fontsize=publication_font_size(ps,"legend_font_size",style_enabled))
                 elif self.data_mode=="HPLC" and not self.overlay_active and self.hplc_display_combo.currentText().startswith("Separate") and len(self._visible_chromatogram_traces())>1:
                     visible=self._visible_chromatogram_traces();fig,axs=plt.subplots(len(visible),1,sharex=True,figsize=(ps.figure_width,max(ps.figure_height,2.2*len(visible))),squeeze=False);axes=[a for a in axs[:,0]]
                     for n,((key,idx,tr),ax) in enumerate(zip(visible,axes)):
-                        color=ps.color if n==0 else self._hplc_colors[n%len(self._hplc_colors)];ax.plot(tr.time_min,tr.signal,linewidth=ps.line_width,color=color,linestyle=matplotlib_linestyle(ps.line_style),alpha=ps.opacity);ax.set_ylabel(tr.unit or "Detector response",fontsize=ps.font_size);ax.set_title(tr.name,fontsize=max(8,ps.font_size))
+                        color=ps.color if n==0 else self._hplc_colors[n%len(self._hplc_colors)];ax.plot(tr.time_min,tr.signal,linewidth=ps.line_width,color=color,linestyle=matplotlib_linestyle(ps.line_style),alpha=ps.opacity);ax.set_ylabel(tr.unit or "Detector response",fontsize=publication_font_size(ps,"font_size",style_enabled));ax.set_title(tr.name,fontsize=max(8,ps.font_size))
                         if self._rt_region is not None:ax.axvspan(self._rt_region[0],self._rt_region[1],alpha=.10)
                         source=self._chrom_source_key(key,idx)
                         for ann in self.chrom_annotations:
@@ -2591,15 +2653,15 @@ class MainWindow(QtWidgets.QMainWindow):
                                 txt=(ann.label.strip() or ann.assignment.strip() or "Peak")+f"\n{ann.rt_min:.3f} min"
                                 if ann.label_x is None and ann.label_y is None:ax.annotate(txt,xy=(ann.rt_min,ann.signal),xytext=(3,6),textcoords="offset points",rotation=90,va="bottom",fontsize=max(7,ps.font_size-2),color=ann.color)
                                 else:ax.text(ann.rt_min if ann.label_x is None else ann.label_x,ann.signal if ann.label_y is None else ann.label_y,txt,fontsize=max(7,ps.font_size-2),color=ann.color,rotation=90,va="bottom")
-                    axes[-1].set_xlabel("Retention time (min)",fontsize=ps.font_size)
+                    axes[-1].set_xlabel("Retention time (min)",fontsize=publication_font_size(ps,"font_size",style_enabled))
                 else:
                     fig,ax=plt.subplots(figsize=(ps.figure_width,ps.figure_height));axes=[ax]
                     if self.overlay_active:
                         traces=self._overlay_prepared()
                         for trace in traces:ax.plot(trace.x,trace.y,linewidth=trace.line_width,color=trace.color,label=trace.name,linestyle=matplotlib_linestyle(trace.line_style),alpha=trace.opacity)
                         default_ylabel="Relative intensity (%)" if self.overlay_norm_combo.currentText()=="Each to 100%" else traces[0].ylabel
-                        ax.set_title(ps.title or "Overlay",fontsize=ps.title_font_size);ax.set_xlabel(ps.xlabel or traces[0].xlabel,fontsize=ps.font_size);ax.set_ylabel(ps.ylabel or default_ylabel,fontsize=ps.font_size)
-                        if ps.legend_visible:ax.legend(loc=ps.legend_location,fontsize=ps.legend_font_size)
+                        ax.set_title(ps.title or "Overlay",fontsize=publication_font_size(ps,"title_font_size",style_enabled));ax.set_xlabel(ps.xlabel or traces[0].xlabel,fontsize=publication_font_size(ps,"font_size",style_enabled));ax.set_ylabel(ps.ylabel or default_ylabel,fontsize=publication_font_size(ps,"font_size",style_enabled))
+                        if ps.legend_visible:ax.legend(loc=ps.legend_location,fontsize=publication_font_size(ps,"legend_font_size",style_enabled))
                     elif self.data_mode=="HPLC" and self.chrom_trace is not None:
                         visible=self._visible_chromatogram_traces();units={tr.unit or "Detector response" for _,_,tr in visible}
                         for n,(key,idx,tr) in enumerate(visible):
@@ -2611,11 +2673,11 @@ class MainWindow(QtWidgets.QMainWindow):
                                 elif ann.marker=="circle":ax.scatter([ann.rt_min],[ann.signal],facecolors="none",edgecolors=ann.color,s=35)
                                 if ann.label_visible:
                                     txt=(ann.label.strip() or ann.assignment.strip() or "Peak")+f"\n{ann.rt_min:.3f} min";ax.annotate(txt,xy=(ann.rt_min,ann.signal),xytext=(3,6),textcoords="offset points",rotation=90,va="bottom",fontsize=max(7,ps.font_size-2),color=ann.color)
-                        if ps.legend_visible and len(visible)>1:ax.legend(loc=ps.legend_location,fontsize=ps.legend_font_size)
+                        if ps.legend_visible and len(visible)>1:ax.legend(loc=ps.legend_location,fontsize=publication_font_size(ps,"legend_font_size",style_enabled))
                         if self._rt_region is not None:ax.axvspan(self._rt_region[0],self._rt_region[1],alpha=.10)
-                        title_text=ps.title if ps.title!="Mass spectrum" else (self.injection.sample_name if self.injection else "Chromatogram");ax.set_title(title_text,fontsize=ps.title_font_size);ax.set_xlabel("Retention time (min)",fontsize=ps.font_size);ax.set_ylabel(next(iter(units)) if len(units)==1 else "Detector response (mixed units)",fontsize=ps.font_size)
+                        title_text=ps.title if ps.title!="Mass spectrum" else (self.injection.sample_name if self.injection else "Chromatogram");ax.set_title(title_text,fontsize=publication_font_size(ps,"title_font_size",style_enabled));ax.set_xlabel("Retention time (min)",fontsize=publication_font_size(ps,"font_size",style_enabled));ax.set_ylabel(next(iter(units)) if len(units)==1 else "Detector response (mixed units)",fontsize=publication_font_size(ps,"font_size",style_enabled))
                     elif self.spectrum is not None:
-                        ax.plot(self.spectrum.mz,self.spectrum.intensity,linewidth=ps.line_width,color=ps.color,linestyle=matplotlib_linestyle(ps.line_style),alpha=ps.opacity);ax.set_title(ps.title,fontsize=ps.title_font_size);ax.set_xlabel(ps.xlabel,fontsize=ps.font_size);ax.set_ylabel(ps.ylabel,fontsize=ps.font_size)
+                        ax.plot(self.spectrum.mz,self.spectrum.intensity,linewidth=ps.line_width,color=ps.color,linestyle=matplotlib_linestyle(ps.line_style),alpha=ps.opacity);ax.set_title(ps.title,fontsize=publication_font_size(ps,"title_font_size",style_enabled));ax.set_xlabel(ps.xlabel,fontsize=publication_font_size(ps,"font_size",style_enabled));ax.set_ylabel(ps.ylabel,fontsize=publication_font_size(ps,"font_size",style_enabled))
                         if ps.log_y:ax.set_yscale("log")
                         key=self._current_annotation_source()
                         for ann in self.annotations:
@@ -2627,26 +2689,14 @@ class MainWindow(QtWidgets.QMainWindow):
                                 else:ax.text(ann.mz if ann.label_x is None else ann.label_x,max(ann.intensity,1e-12) if ann.label_y is None else ann.label_y,annotation_label(ann),fontsize=max(7,ps.font_size-2),color=ann.color,rotation=90,va="bottom")
                         if self.auto_peak_labels_check.isChecked():
                             for mz,inten in strongest_local_peaks(self.spectrum.mz,self.spectrum.intensity,top_n=self.auto_peak_count_spin.value(),min_relative_pct=self.auto_peak_threshold_spin.value()):ax.annotate(f"{mz:.4f}",xy=(mz,max(inten,1e-12)),xytext=(0,5),textcoords="offset points",rotation=90,ha="center",va="bottom",fontsize=max(6,ps.font_size-3),color="#555555")
-                from matplotlib.ticker import FixedLocator
                 for ax in axes:
-                    if ps.background_color.lower() not in ("#ffffff", "white"):
-                        ax.set_facecolor(ps.background_color)
-                    for axis, mode, step, limits in ((ax.xaxis,ps.x_tick_mode,ps.x_tick_step,ps.x_limits),
-                                                     (ax.yaxis,ps.y_tick_mode,ps.y_tick_step,ps.y_limits)):
-                        if mode in ("Integers", "Fixed step"):
-                            current = axis.get_view_interval()
-                            lo, hi = limits if limits is not None else (float(current[0]), float(current[1]))
-                            ticks = tick_values(lo, hi, mode, step)
-                            if ticks is not None:
-                                axis.set_major_locator(FixedLocator(ticks[1]))
-                    if ps.x_limits is not None:ax.set_xlim(*ps.x_limits)
-                    if ps.y_limits is not None:ax.set_ylim(*ps.y_limits)
-                    ax.grid(ps.show_grid);ax.tick_params(direction=ps.tick_direction,labelsize=ps.tick_font_size)
-                    if ps.show_minor_ticks:ax.minorticks_on()
-                    else:ax.minorticks_off()
-                    ax.spines["top"].set_visible(ps.show_top_spine);ax.spines["right"].set_visible(ps.show_right_spine);ax.spines["left"].set_visible(ps.show_left_spine);ax.spines["bottom"].set_visible(ps.show_bottom_spine)
-                    for spine_obj in ax.spines.values():spine_obj.set_linewidth(ps.spine_width)
-                fig.tight_layout();fig.savefig(path,dpi=ps.export_dpi,transparent=ps.transparent_export);plt.close(fig);self.statusBar().showMessage(f"Saved {path}")
+                    apply_publication_axes(ax, ps, style_enabled)
+                try:
+                    fig.tight_layout()
+                    fig.savefig(path, dpi=ps.export_dpi, transparent=ps.transparent_export)
+                finally:
+                    plt.close(fig)
+                self.statusBar().showMessage(f"Saved publication figure: {path}", 10000)
         except Exception as exc:self._show_error(exc)
 
     def _show_system_diagnostics(self):

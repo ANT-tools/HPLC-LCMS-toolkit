@@ -1,6 +1,8 @@
-# HPLC / LC-MS Toolkit v0.5.6
+# HPLC / LC-MS Toolkit v0.5.7
 
 Python desktop toolkit for Agilent HPLC/LC-MS/direct-inject data, OligoHunter, and standalone scientific plotting.
+
+**v0.5.7 export patch:** Separate **Export current view** (high-resolution PNG / vector SVG of the visible Qt graph) from **Export publication figure** (Matplotlib/SciencePlots PNG / SVG / PDF / TIFF, full underlying data). The right-click plot menu uses the repaired Qt exporter. See `V057_EXPORT_GUIDE.md` for details and a Windows smoke-test checklist.
 
 **Previously in v0.5.4:** General Plot point/marker customization, cursor-anchored zoom,
 integer/fixed ticks and axis ranges, SciencePlots preview/export consistency

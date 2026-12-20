@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.5.7 — Qt and publication export corrections
+
+- New `Export current view` command produces high-resolution Qt PNG or vector QtSvg SVG from the visible plot, preserving current zoom and annotations.
+- Right-click plot menu now routes to the toolkit exporters instead of pyqtgraph's version-sensitive built-in SVG/image exporters.
+- Separate `Export publication figure` action retains Matplotlib full-data export and optional SciencePlots styles.
+- Publication styles now keep their default axes, ticks, fonts and background when those toolkit settings were not customized.
+- Added pixel-size guards, DPI metadata, explicit error handling, and synthetic regression/smoke tests.
+- No changes to HPLC, MS, OligoHunter, batch-search or Raman numerical algorithms.
+
+
+
 ## v0.5.6 — Raman General Plot extension
 
 - Renishaw single-spectrum WDF1 import (binary DATA and XLST blocks; validated against matching text exports).
