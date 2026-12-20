@@ -1,0 +1,176 @@
+# Changelog
+
+## v0.5.6 — Raman General Plot extension
+
+- Renishaw single-spectrum WDF1 import (binary DATA and XLST blocks; validated against matching text exports).
+- Raman TXT `#Wave` and `#Intensity` header interpretation without dropping the first measurement.
+- Non-destructive Raman baseline correction: AsLS and rolling-percentile methods, adjustable parameters.
+- Original, estimated baseline, and baseline-corrected traces in the General Plot workspace.
+- Numeric CSV export with processing metadata JSON.
+- Existing HPLC, MS, OligoHunter and style/zoom controls preserved.
+- No additional mandatory dependencies; SciPy was already required.
+
+## 0.5.4 — Audit and standalone General Plot refinement
+
+- Cursor-anchored X/Y wheel zoom in General Plot, retaining rectangle zoom,
+  pan and double-click reset.
+- Point-only default, 12 supported point symbols, filled/open, marker sizes,
+  edge width and per-trace marker overrides; shared symbol policy for preview
+  and Matplotlib publication export.
+- Integer-only/fixed-step ticks and manual axis bounds applied in both live
+  plot and exported figures. Large numeric ranges are thinned for readability.
+- Live SciencePlots palette/background/line-width preview; real SciencePlots
+  style context remains active on export, with explicit missing-package warnings.
+- Fixed `Area to 1` normalization to genuine X-aware trapezoidal area.
+- Smoothed endpoints no longer bias to zero; missing values are preserved.
+- Reference subtraction averages duplicate reference X entries and remains
+  non-destructive; non-overlapping X results remain NaN.
+- Prevented point decimation from visually bridging missing data gaps.
+- OligoHunter rejects nonpositive target-window signals and invalid masses;
+  MS scans are sorted in m/z once at construction; search evidence thresholds
+  are unchanged.
+- Added prepared-MS-cache memory cap and comprehensive synthetic regression
+  tests; supplied a code audit and lab acceptance guide.
+- Built entirely from v0.5.3; v0.6–v0.7 Phase 1/2 features remain abandoned.
+
+## 0.5.3
+
+### Fixed / improved — General Plot
+- General Plot file selection now behaves as a true multi-file workspace: all selected tables remain registered instead of the latest load replacing earlier datasets.
+- Newly opened tables are appended to the current General Plot session; duplicate source files are ignored rather than duplicated.
+- Simple two-column files selected together are all auto-plotted, not only the first table.
+- Reference/background subtraction can choose any loaded trace, including traces originating from different files; interpolation onto the target X grid remains non-destructive.
+- Added **Clear workspace** for explicitly resetting General Plot datasets/derived traces.
+- General Plot overlay display now respects Plot Settings title, X-axis label, Y-axis label, background, grid, axes and typography.
+- Plot editor now offers an explicit option to apply global linewidth/style/opacity (and optionally color) to the currently plotted General/Overlay traces without removing per-trace editing.
+- General Plot and Overlay Manager exports now use the edited Plot Settings axis labels/title.
+
+### Fixed — Spyder / Jupyter Qt lifecycle
+- Reuse the existing `QApplication` across repeated launches in the same Python process.
+- Removed launcher `SystemExit`, allowing the Qt window to be closed and reopened with Spyder `%runfile` without restarting the kernel.
+- Re-running the launcher closes/disposes a still-existing old toolkit window before creating the new `MainWindow`.
+- Standalone terminal launching remains supported; the toolkit owns/runs the Qt event loop only when it created the `QApplication`.
+
+### Scientific behavior
+- No OligoHunter, LC/MS parsing, subtraction mathematics, or smoothing algorithms were changed in this patch.
+
+## 0.5.2
+
+### Fixed
+- General Plot now explicitly supports `.dpt`, `.dat`, and `.xy` text traces in the file picker.
+- Headerless two-column numeric files are plotted immediately after opening instead of requiring the user to manually choose/check the sole Y column and click **Add checked Y**.
+- The selected X column is no longer duplicated in the Y-column checklist.
+
+### Validation
+- Tested against the supplied `example_two_column.dpt` trace (1,764 comma-delimited X/Y rows).
+
+
+## 0.5.1
+
+### Fixed
+- Fixed startup failure on pyqtgraph versions whose `GraphicsLayoutWidget` constructor does not accept a `background=` keyword.
+- Added a version-tolerant background setter for the multi-plot HPLC/General Plot graphics widget.
+
+## 0.5.0
+
+### Added
+- Standalone **General CSV / table plot** workspace for arbitrary CSV/TSV/TXT scientific data.
+- Automatic encoding and delimiter detection, including UTF-16 tabular exports and headerless numeric tables.
+- Explicit X-column and multiple-Y-column selection.
+- Multi-file trace workspace with overlay or synchronized separate plots.
+- Non-destructive reference/signal subtraction with X-grid interpolation.
+- Savitzky–Golay, moving-average and Gaussian smoothing as derived traces.
+- Display normalization (maximum to 100% or area to 1) and stack offsets.
+- Per-general-trace label, color, linewidth, linestyle, opacity and vertical offset.
+- General Plot export through the existing Matplotlib/SciencePlots publication pipeline.
+
+### Scientific behavior
+- Existing OligoHunter calculations and evidence thresholds are unchanged.
+- General Plot transformations never overwrite imported source arrays.
+
+### Known limitation
+- MS and LC annotations remain scientific-data-specific in v0.5.0; generic arbitrary-X/Y point annotation is not yet implemented.
+
+
+## v0.4.2
+
+### Added
+- separate synchronized multi-DAD chromatogram panels with optional overlay mode
+- automatic strongest-peak m/z labels with top-N and relative-intensity controls
+- channel-aware LC peak definition and persistent LC annotations
+- LC annotation export for both overlay and separate-subplot chromatogram figures
+
+### Performance
+- lazy Agilent chromatography/DAD decoding on first chromatogram view
+- preserve loaded MS and chromatogram state while switching signal families
+- vectorized peak-preserving display decimation for long detector traces
+- reduced duplicate GUI refreshes when changing signal families/channels
+
+### Scientific behavior
+- OligoHunter classification thresholds, mass calculations and isotope-scoring behavior are unchanged from v0.4.1.
+- automatic MS m/z labels and display decimation are visualization-only.
+
+## v0.4.1
+
+### Performance / backend
+- Added cached native-MS common-grid preparation and prefix-sum mean/sum aggregation for fast repeated RT-window queries.
+- Vectorized m/z-bin placement within each scan and replaced OligoHunter full-array target masks with indexed sorted-m/z window lookups.
+- Added a small GUI-level aggregated-spectrum result cache for repeated identical views.
+- Added background file-loading workers so Agilent/CSV parsing does not block the Qt event loop.
+- Added display-only peak-preserving decimation/downsampling for dense interactive MS/chromatogram traces; quantitative arrays and exported figures remain full resolution.
+
+### Multi-DAD visualization
+- Added a checkable Visible traces list for simultaneous DAD/HPLC channel and wavelength display.
+- Added multi-trace legend/export support in the normal chromatogram view.
+
+### Interactive LC-MS RT selection
+- Added drag-to-select chromatographic retention-time regions using a persistent, movable shaded region.
+- Added polarity and mean/sum/median/max controls for generating an MS spectrum directly from scans inside the selected LC region.
+- The selected region synchronizes with the existing manual Start/End MS time controls and remains editable when returning to the chromatogram.
+
+### Scientific behavior
+- No OligoHunter evidence thresholds, mass formulas, isotope rules, or raw-data values were changed. Performance changes preserve the existing aggregation semantics.
+
+## v0.4.0
+
+### Unified data workflow
+- Replaced separate MS/HPLC import choices with unified **Open data file(s)…** and **Open data folder…** workflows.
+- Added `io.unified` loader that inspects each Agilent `.D` once and attaches native MS plus supported chromatographic/DAD channels to the same `Injection` object.
+- Added a per-injection **View** selector for Mass spectrum vs Chromatogram / DAD.
+- Runs containing MS default to the MS view, preserving a natural direct-inject workflow even when incidental UV channels are attached.
+- OligoHunter remains an MS analysis mode rather than a file-loading mode.
+
+### Plot editor / SciencePlots
+- Expanded plot settings into an Igor-style multi-tab editor.
+- Added trace linewidth, linestyle, opacity, background, font sizes, axes/spines, grid, legend, figure dimensions, DPI, transparent export, and reusable JSON style presets.
+- Added SciencePlots export presets: Science, Nature, IEEE, with `no-latex` enabled by default.
+- Added independent overlay-trace linewidth, style, opacity, and per-trace vertical offset.
+- Added TIFF plot export.
+- Added double-click plot reset while retaining the explicit Reset View button.
+
+### Peak definition and annotation
+- Added `DefinedPeak` model and define-first workflow.
+- Ctrl+click now defines/selects peaks instead of immediately opening an annotation dialog.
+- Added multi-peak selection and batch conversion of defined peaks to annotations.
+- Annotations now support line/circle/no marker and optional manual label X/Y positions in addition to label, assignment, notes, color, visibility, and label visibility.
+
+### Diagnostics / installation
+- Added Help → System diagnostics with copyable dependency/capability information.
+- Added Anaconda Prompt-first installation guide.
+- Added SciencePlots dependency.
+
+### Scientific behavior
+- Existing OligoHunter mass-series, evidence-class, formula/isotope, amino-acid, ChemDraw, and result-export algorithms are unchanged from v0.3.x.
+
+## v0.3.1
+- Fixed HPLC loading failure caused by the unrelated PyPI `rainbow` package shadowing `rainbow-api`.
+- Added explicit dependency diagnostics for the collision.
+
+## v0.3.0
+- Added multi-trace overlays, persistent MS annotations, OligoHunter column controls, and initial Agilent HPLC visualization.
+
+## v0.2.x
+- Added CSV import, formula/amino-acid/ChemDraw inputs, isotope evidence, wheel Y scaling, richer OligoHunter export, and theme fix.
+
+## v0.1.x
+- Initial native Agilent direct-inject parser and OligoHunter prototype; improved zoom and evidence terminology.

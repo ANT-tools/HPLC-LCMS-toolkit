@@ -1,0 +1,95 @@
+# v0.4.2 validation
+
+## Automated regression suite
+Run from Anaconda Prompt in the source folder:
+
+```bat
+conda activate lcms-toolkit
+set PYTHONPATH=src
+pytest -q
+```
+
+The release build passes 29 automated non-GUI tests. New v0.4.2 tests cover cached RT-window aggregation and peak-preserving display decimation in addition to the existing OligoHunter, chemistry, CSV, unified Agilent, HPLC, overlay, plotting, and export tests.
+
+## Lab-PC GUI smoke test
+
+### Unified mixed HPLC/MS run
+- [ ] launch v0.4.2;
+- [ ] open the previously working `synthetic_sequence` sequence;
+- [ ] confirm the selected injection exposes both **Mass spectrum** and **Chromatogram / DAD** when both are present.
+
+### Performance
+- [ ] opening a large run leaves the window responsive while loading;
+- [ ] switch repeatedly between full-run and several RT windows;
+- [ ] confirm subsequent RT-window MS aggregation is noticeably faster after the first aggregation for that polarity;
+- [ ] changing plot formatting does not reparse the raw file.
+
+### Multiple DAD/chromatogram traces
+- [ ] switch to Chromatogram / DAD;
+- [ ] check two or more items in **Visible traces**;
+- [ ] confirm all checked traces are displayed with a legend;
+- [ ] uncheck one trace and confirm only its display disappears;
+- [ ] export the plot and confirm all currently visible chromatograms are included.
+
+### Interactive LC-MS region
+- [ ] in a mixed LC-MS injection, click **Drag RT region on plot**;
+- [ ] drag over a chromatographic peak;
+- [ ] confirm a shaded region remains visible with numerical RT bounds;
+- [ ] drag a region boundary and confirm the displayed RT bounds update;
+- [ ] select MS polarity and `mean`;
+- [ ] click **Show MS from region**;
+- [ ] confirm the program switches to Mass spectrum, disables Full run, fills Start/End with the selected RT bounds, and displays the aggregated MS spectrum;
+- [ ] return to Chromatogram / DAD and confirm the RT selection is retained for the current injection;
+- [ ] repeat using `sum`.
+
+### Existing interaction regression
+- [ ] mouse wheel rescales Y only;
+- [ ] box zoom/pan still work;
+- [ ] double-click resets the view;
+- [ ] peak definition/annotation still works;
+- [ ] OligoHunter still runs and exports;
+- [ ] overlays and SciencePlots exports still work.
+
+If a GUI item fails, copy **Help → System diagnostics** plus the traceback/error text.
+
+
+## v0.4.2 GUI refinement checklist
+
+- [ ] Open a mixed Agilent LC-MS run and confirm the initial MS view appears before DAD parsing is requested.
+- [ ] Switch to Chromatogram / DAD once; confirm loading occurs, then switch MS ↔ DAD repeatedly and confirm subsequent switches are fast.
+- [ ] Check 2–4 DAD channels and confirm each appears in its own vertically stacked plot with synchronized retention-time axes.
+- [ ] Switch Multiple-channel view to Overlay selected traces and confirm the legacy overlay view still works.
+- [ ] Enable Drag RT region on plot, drag in any DAD panel, and confirm the selected band appears on all panels and can generate the corresponding MS spectrum.
+- [ ] In MS view confirm strongest peaks receive automatic m/z labels; change count/threshold and zoom to verify visible-range relabeling.
+- [ ] Ctrl+click multiple chromatographic peaks, annotate them from the LC peaks & annotations tab, edit colors/labels, and confirm channel awareness.
+- [ ] Export separate multi-DAD plots and confirm LC annotations and RT selection are preserved.
+
+## v0.5.0 General Plot smoke test
+
+- [ ] Open a normal comma-delimited CSV with `General CSV / table plot…`.
+- [ ] Open a UTF-16/tab-delimited table.
+- [ ] Choose a numeric X column and two Y columns.
+- [ ] Confirm overlay mode displays both traces.
+- [ ] Confirm separate mode creates synchronized X-axis plots.
+- [ ] Change one trace color/linewidth/offset with `Edit trace…`.
+- [ ] Apply Maximum-to-100% normalization and confirm source data are unchanged after returning to None.
+- [ ] Select a sample and reference trace and create a subtraction-derived trace.
+- [ ] Smooth a selected trace with Savitzky–Golay and verify a derived trace is added.
+- [ ] Export with Toolkit default and Science publication styles.
+- [ ] Double-click after zooming and confirm the view resets.
+
+
+## v0.5.2 General Plot / DPT smoke test
+1. Open a headerless two-column `.dpt` trace using **General table / CSV plot…**.
+2. Confirm the file appears immediately as a trace without pressing **Add checked Y**.
+3. Confirm the first numeric column is the default X axis and the second is the plotted Y signal.
+4. For a wider table, confirm X/Y assignment remains explicit.
+
+## v0.5.3 focused smoke test
+
+1. In Spyder, run `run_gui.py`, close the Qt window, then run `run_gui.py` again **without restarting the kernel**.
+2. Open General Plot and multi-select two or more two-column files in the same file dialog; all should appear as datasets and traces.
+3. Load another General Plot file in a second operation; earlier datasets/traces should remain.
+4. Select a sample trace, choose a reference trace originating from another loaded file, and run subtraction.
+5. In General Plot overlay mode, change Plot Settings title/X label/Y label/background and confirm the interactive plot updates after accepting the dialog.
+6. Export the General Plot overlay and confirm the custom title/X/Y labels match the interactive settings.
