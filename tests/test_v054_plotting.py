@@ -47,7 +47,9 @@ def test_general_rendering_export_parity_static():
     assert 'self._general_plot_curve' in code
     assert 'self._general_mpl_kwargs(tr)' in code
     assert 'ControlledAxisItem' in code
-    assert 'FixedLocator(ticks[1])' in code
+    assert 'apply_publication_axes(ax, ps, style_enabled)' in code
+    renderer=(root/'src/lcms_toolkit/plotting/mpl_renderer.py').read_text()
+    assert 'FixedLocator(ticks[1])' in renderer
     assert 'self.view_box.xy_wheel_zoom=True' in code
     assert 'self.view_box.xy_wheel_zoom=False' in code
     assert 'with mpl.style.context(scienceplot_styles(' in code
