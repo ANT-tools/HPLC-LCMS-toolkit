@@ -192,3 +192,14 @@
 
 ## v0.1.x
 - Initial native Agilent direct-inject parser and OligoHunter prototype; improved zoom and evidence terminology.
+
+
+### v0.5.7 — direct-injection MS export refinement (development candidate)
+- Qt visual style now the default toolbar export for single MS spectra;
+  Matplotlib remains an explicit alternative. General Plot, HPLC/DAD, and
+  overlays keep Matplotlib as the primary export.
+- Qt PNGs now rasterize from the Qt SVG vector drawing, at independent
+  default resolution of 600 DPI; user-adjustable via plot settings.
+- Qt SVG retains screen-layout typography; export and current plot ranges
+  are not modified, and the previous PDF/TIFF Matplotlib options remain.
+- No changes to the MS, LC/DAD, OligoHunter, or Raman numerical algorithms.

@@ -40,7 +40,9 @@ from lcms_toolkit.plotting.mpl_renderer import (
     general_mpl_kwargs, apply_publication_axes, publication_font_size,
     publication_legend_kwargs,
 )
-from lcms_toolkit.plotting.qt_export import export_visible_qt_plot, normalized_save_path
+from lcms_toolkit.plotting.qt_export import (
+    export_visible_qt_plot, normalized_save_path, default_export_backend,
+)
 from lcms_toolkit.plotting.zoom import zoom_range
 from lcms_toolkit.plotting.overlay import overlay_display_traces
 from lcms_toolkit.analysis.annotations import nearest_peak, annotation_label, strongest_local_peaks
@@ -251,7 +253,7 @@ class ChemDrawSelectionDialog(QtWidgets.QDialog):
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("HPLC / LC-MS Toolkit v0.5.6")
+        self.setWindowTitle("HPLC / LC-MS Toolkit v0.5.7")
         self.resize(1500, 900)
 
         self.sequence = None
@@ -515,9 +517,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.add_overlay_btn = QtWidgets.QPushButton("Add to overlay")
         self.overlay_toggle_btn = QtWidgets.QPushButton("Show overlay"); self.overlay_toggle_btn.setCheckable(True)
         self.plot_settings_btn = QtWidgets.QPushButton("Plot settings")
-        self.export_qt_btn = QtWidgets.QPushButton("Export current view")
+        self.export_qt_btn = QtWidgets.QPushButton("Export plot (Qt)")
         self.export_qt_btn.setToolTip("Save the exact visible Qt zoom, labels, and annotations as high-resolution PNG or vector SVG")
-        self.export_plot_btn = QtWidgets.QPushButton("Export publication figure")
+        self.export_plot_btn = QtWidgets.QPushButton("Export with Matplotlib")
         self.export_plot_btn.setToolTip("Rebuild full-resolution data in Matplotlib using your chosen SciencePlots style; PNG/PDF/SVG/TIFF")
         toolbar.addWidget(self.zoom_btn); toolbar.addWidget(self.pan_btn); toolbar.addWidget(self.reset_view_btn); toolbar.addWidget(self.auto_y_btn); toolbar.addWidget(wheel_note)
         toolbar.addSpacing(8); toolbar.addWidget(self.add_overlay_btn); toolbar.addWidget(self.overlay_toggle_btn); toolbar.addStretch(1); toolbar.addWidget(self.plot_settings_btn); toolbar.addWidget(self.export_qt_btn); toolbar.addWidget(self.export_plot_btn)
@@ -545,6 +547,7 @@ class MainWindow(QtWidgets.QMainWindow):
         # our own high-DPI PNG / vector-SVG path for both Qt plot containers.
         for export_view in (self.plot, self.hplc_graphics):
             export_view.viewport().installEventFilter(self)
+        self._refresh_export_buttons()
         self.plot.getViewBox().sigXRangeChanged.connect(lambda *_: self._schedule_auto_peak_labels())
         self.hplc_graphics.scene().sigMouseClicked.connect(self._hplc_mouse_clicked)
 
@@ -618,7 +621,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.seq_add_btn.clicked.connect(self._append_sequence_aa); self.seq_clear_btn.clicked.connect(lambda: self.sequence_edit.clear()); self.sequence_calc_btn.clicked.connect(self._apply_sequence); self.sequence_edit.returnPressed.connect(self._apply_sequence)
         self.chemdraw_btn.clicked.connect(self._load_chemdraw)
         self.run_oligo_btn.clicked.connect(self._run_oligohunter); self.oligo_help_btn.clicked.connect(lambda: self.tabs.setCurrentWidget(self.oligo_help_text)); self.export_results_btn.clicked.connect(self._export_results)
-        self.plot_settings_btn.clicked.connect(self._edit_plot_settings); self.export_qt_btn.clicked.connect(self._export_current_view); self.export_plot_btn.clicked.connect(self._export_plot); self.zoom_btn.clicked.connect(self._activate_zoom_mode); self.pan_btn.clicked.connect(self._activate_pan_mode); self.reset_view_btn.clicked.connect(self._reset_plot_view); self.auto_y_btn.clicked.connect(self._auto_y_visible)
+        self.plot_settings_btn.clicked.connect(self._edit_plot_settings); self.export_qt_btn.clicked.connect(self._export_default_plot); self.export_plot_btn.clicked.connect(self._export_alternate_plot); self.zoom_btn.clicked.connect(self._activate_zoom_mode); self.pan_btn.clicked.connect(self._activate_pan_mode); self.reset_view_btn.clicked.connect(self._reset_plot_view); self.auto_y_btn.clicked.connect(self._auto_y_visible)
         self.add_overlay_btn.clicked.connect(self._add_current_to_overlay); self.overlay_toggle_btn.toggled.connect(self._toggle_overlay); self.overlay_norm_combo.currentIndexChanged.connect(self._redraw_if_overlay); self.overlay_offset_spin.valueChanged.connect(self._redraw_if_overlay); self.overlay_remove_btn.clicked.connect(self._remove_overlay_selected); self.overlay_clear_btn.clicked.connect(self._clear_overlay); self.overlay_edit_btn.clicked.connect(self._edit_selected_overlay_trace); self.overlay_table.itemChanged.connect(self._overlay_item_changed); self.overlay_table.cellDoubleClicked.connect(self._overlay_cell_double_clicked)
         self.results_table.itemSelectionChanged.connect(self._highlight_selected_oligomer); self.column_preset_combo.currentTextChanged.connect(self._apply_column_preset); self.choose_columns_btn.clicked.connect(self._choose_result_columns); self.annotate_oligo_btn.clicked.connect(self._annotate_selected_oligomers)
         self.define_peak_btn.clicked.connect(self._define_peak_by_dialog); self.annotate_defined_btn.clicked.connect(self._annotate_selected_defined_peaks); self.remove_defined_btn.clicked.connect(self._remove_selected_defined_peaks); self.clear_defined_btn.clicked.connect(self._clear_defined_peaks); self.defined_peak_table.itemChanged.connect(self._defined_peak_item_changed)
@@ -762,7 +765,7 @@ class MainWindow(QtWidgets.QMainWindow):
             try:cleanup_sequence(old_sequence)
             except Exception:pass
         self.sequence=None;self.injection=None;self.channel=None;self.spectrum=None;self.chrom_trace=None;self.chrom_dataset=None
-        self.data_mode="GENERAL";self.overlay_active=False;self.overlay_toggle_btn.blockSignals(True);self.overlay_toggle_btn.setChecked(False);self.overlay_toggle_btn.blockSignals(False)
+        self.data_mode="GENERAL";self.overlay_active=False;self._refresh_export_buttons();self.overlay_toggle_btn.blockSignals(True);self.overlay_toggle_btn.setChecked(False);self.overlay_toggle_btn.blockSignals(False)
         self.injection_list.blockSignals(True);self.injection_list.clear()
         for ds in self.general_datasets:self.injection_list.addItem(f"{ds.name}   [general table]")
         self.injection_list.blockSignals(False)
@@ -1304,14 +1307,14 @@ class MainWindow(QtWidgets.QMainWindow):
         mode=self.signal_view_combo.itemData(index)
         self.view_box.region_selection_enabled=False
         if mode=="HPLC":
-            self.data_mode="HPLC";self.general_controls.setVisible(False);self.ms_controls.setVisible(False);self.hplc_controls.setVisible(True);self.oligo_box.setVisible(False);self.export_results_btn.setVisible(False)
+            self.data_mode="HPLC";self._refresh_export_buttons();self.general_controls.setVisible(False);self.ms_controls.setVisible(False);self.hplc_controls.setVisible(True);self.oligo_box.setVisible(False);self.export_results_btn.setVisible(False)
             if getattr(self.injection,"chromatography_available",False) and not getattr(self.injection,"chromatography_loaded",False):
                 self._load_chromatography_lazy(self.injection)
                 return
             self._show_hplc_view_ready()
             return
 
-        self.data_mode="MS";self.general_controls.setVisible(False);self.ms_controls.setVisible(True);self.hplc_controls.setVisible(False);self.oligo_box.setVisible(True);self.export_results_btn.setVisible(True)
+        self.data_mode="MS";self._refresh_export_buttons();self.general_controls.setVisible(False);self.ms_controls.setVisible(True);self.hplc_controls.setVisible(False);self.oligo_box.setVisible(True);self.export_results_btn.setVisible(True)
         self.plot_stack.setCurrentWidget(self.plot)
         available=list(self.injection.channels);self.polarity_combo.blockSignals(True);self.polarity_combo.clear();self.polarity_combo.addItems(available)
         if available:
@@ -2407,6 +2410,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _toggle_overlay(self,checked):
         self.overlay_active=bool(checked)
+        self._refresh_export_buttons()
         if self.overlay_active:self._draw_overlay(reset_view=True)
         elif self.data_mode=="GENERAL":self._draw_general(reset_view=True)
         elif self.data_mode=="HPLC":self._draw_chromatogram(reset_view=True)
@@ -2423,7 +2427,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._refresh_overlay_table(); self._redraw_if_overlay()
 
     def _clear_overlay(self):
-        self.overlay_traces.clear(); self._refresh_overlay_table(); self.overlay_active=False; self.overlay_toggle_btn.blockSignals(True); self.overlay_toggle_btn.setChecked(False); self.overlay_toggle_btn.blockSignals(False)
+        self.overlay_traces.clear(); self._refresh_overlay_table(); self.overlay_active=False;self._refresh_export_buttons(); self.overlay_toggle_btn.blockSignals(True); self.overlay_toggle_btn.setChecked(False); self.overlay_toggle_btn.blockSignals(False)
         if self.data_mode=="GENERAL":self._draw_general(reset_view=True)
         elif self.data_mode=="HPLC":self._draw_chromatogram(reset_view=True)
         else:self._draw_spectrum(reset_view=True)
@@ -2502,14 +2506,14 @@ class MainWindow(QtWidgets.QMainWindow):
         pub=QtWidgets.QWidget();pf=QtWidgets.QFormLayout(pub)
         science=QtWidgets.QComboBox();science.addItems(["Toolkit default","Science","Nature","IEEE"]);science.setCurrentText(ps.science_style)
         no_latex=QtWidgets.QCheckBox("Use no-latex override");no_latex.setChecked(ps.use_no_latex);no_latex.setToolTip("Recommended for lab PCs; avoids requiring a LaTeX installation")
-        figw=QtWidgets.QDoubleSpinBox();figw.setRange(2,20);figw.setValue(ps.figure_width);figh=QtWidgets.QDoubleSpinBox();figh.setRange(2,20);figh.setValue(ps.figure_height);dpi=QtWidgets.QSpinBox();dpi.setRange(72,1200);dpi.setValue(ps.export_dpi);transparent=QtWidgets.QCheckBox();transparent.setChecked(ps.transparent_export)
-        pf.addRow("Publication style",science);pf.addRow(QtWidgets.QLabel("Live Qt preview approximates SciencePlots; export uses Matplotlib style."));pf.addRow(no_latex);pf.addRow("Figure width (in)",figw);pf.addRow("Figure height (in)",figh);pf.addRow("Export DPI",dpi);pf.addRow("Transparent background",transparent);tabs.addTab(pub,"Publication/export")
+        figw=QtWidgets.QDoubleSpinBox();figw.setRange(2,20);figw.setValue(ps.figure_width);figh=QtWidgets.QDoubleSpinBox();figh.setRange(2,20);figh.setValue(ps.figure_height);dpi=QtWidgets.QSpinBox();dpi.setRange(72,1200);dpi.setValue(ps.export_dpi);qt_dpi=QtWidgets.QSpinBox();qt_dpi.setRange(150,1200);qt_dpi.setValue(ps.qt_export_dpi);qt_dpi.setToolTip("Rasterized from the Qt vector scene; default 600 DPI. SVG is always vector.");transparent=QtWidgets.QCheckBox();transparent.setChecked(ps.transparent_export)
+        pf.addRow("Publication style",science);pf.addRow(QtWidgets.QLabel("Live Qt preview approximates SciencePlots; export uses Matplotlib style."));pf.addRow(no_latex);pf.addRow("Figure width (in)",figw);pf.addRow("Figure height (in)",figh);pf.addRow("Matplotlib PNG DPI",dpi);pf.addRow("Qt PNG DPI",qt_dpi);pf.addRow("Transparent background",transparent);tabs.addTab(pub,"Publication/export")
 
         preset_row=QtWidgets.QHBoxLayout();save_preset=QtWidgets.QPushButton("Save style preset…");load_preset=QtWidgets.QPushButton("Load style preset…");preset_row.addWidget(save_preset);preset_row.addWidget(load_preset);preset_row.addStretch(1);outer.addLayout(preset_row)
         buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok|QtWidgets.QDialogButtonBox.StandardButton.Cancel);buttons.accepted.connect(dlg.accept);buttons.rejected.connect(dlg.reject);outer.addWidget(buttons)
 
         def collect():
-            return PlotSettings(title=title.text(),xlabel=xlabel.text(),ylabel=ylabel.text(),line_width=width.value(),line_style=style.currentText(),opacity=opacity.value(),font_size=font.value(),title_font_size=title_font.value(),tick_font_size=tick_font.value(),show_grid=grid.isChecked(),log_y=logy.isChecked(),color=chosen["value"],background_color=bg["value"],show_top_spine=top.isChecked(),show_right_spine=right.isChecked(),show_left_spine=left.isChecked(),show_bottom_spine=bottom.isChecked(),spine_width=spine.value(),tick_direction=tickdir.currentText(),show_minor_ticks=minor.isChecked(),legend_visible=legend.isChecked(),legend_location=legend_loc.currentText(),legend_font_size=legend_font.value(),science_style=science.currentText(),use_no_latex=no_latex.isChecked(),figure_width=figw.value(),figure_height=figh.value(),export_dpi=dpi.value(),transparent_export=transparent.isChecked(),general_trace_mode=representation.currentText(),general_marker_shape=marker.currentText(),general_marker_size=marker_size.value(),general_marker_filled=marker_fill.isChecked(),general_marker_edge_width=marker_edge_width.value(),x_tick_mode=x_ticks.currentText(),x_tick_step=x_step.value(),y_tick_mode=y_ticks.currentText(),y_tick_step=y_step.value(),x_limits=(x_min.value(),x_max.value()) if x_limits_on.isChecked() else None,y_limits=(y_min.value(),y_max.value()) if y_limits_on.isChecked() else None)
+            return PlotSettings(title=title.text(),xlabel=xlabel.text(),ylabel=ylabel.text(),line_width=width.value(),line_style=style.currentText(),opacity=opacity.value(),font_size=font.value(),title_font_size=title_font.value(),tick_font_size=tick_font.value(),show_grid=grid.isChecked(),log_y=logy.isChecked(),color=chosen["value"],background_color=bg["value"],show_top_spine=top.isChecked(),show_right_spine=right.isChecked(),show_left_spine=left.isChecked(),show_bottom_spine=bottom.isChecked(),spine_width=spine.value(),tick_direction=tickdir.currentText(),show_minor_ticks=minor.isChecked(),legend_visible=legend.isChecked(),legend_location=legend_loc.currentText(),legend_font_size=legend_font.value(),science_style=science.currentText(),use_no_latex=no_latex.isChecked(),figure_width=figw.value(),figure_height=figh.value(),export_dpi=dpi.value(),qt_export_dpi=qt_dpi.value(),transparent_export=transparent.isChecked(),general_trace_mode=representation.currentText(),general_marker_shape=marker.currentText(),general_marker_size=marker_size.value(),general_marker_filled=marker_fill.isChecked(),general_marker_edge_width=marker_edge_width.value(),x_tick_mode=x_ticks.currentText(),x_tick_step=x_step.value(),y_tick_mode=y_ticks.currentText(),y_tick_step=y_step.value(),x_limits=(x_min.value(),x_max.value()) if x_limits_on.isChecked() else None,y_limits=(y_min.value(),y_max.value()) if y_limits_on.isChecked() else None)
 
         def save_style():
             path,_=QtWidgets.QFileDialog.getSaveFileName(dlg,"Save plot style","plot_style.json","Plot style (*.json)")
@@ -2521,7 +2525,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if not path:return
             try:
                 loaded=PlotSettings.load(path)
-                title.setText(loaded.title);xlabel.setText(loaded.xlabel);ylabel.setText(loaded.ylabel);width.setValue(loaded.line_width);style.setCurrentText(loaded.line_style);opacity.setValue(loaded.opacity);font.setValue(loaded.font_size);title_font.setValue(loaded.title_font_size);tick_font.setValue(loaded.tick_font_size);grid.setChecked(loaded.show_grid);logy.setChecked(loaded.log_y);chosen["value"]=loaded.color;color_btn.setText(loaded.color);bg["value"]=loaded.background_color;bg_btn.setText(loaded.background_color);top.setChecked(loaded.show_top_spine);right.setChecked(loaded.show_right_spine);left.setChecked(loaded.show_left_spine);bottom.setChecked(loaded.show_bottom_spine);spine.setValue(loaded.spine_width);tickdir.setCurrentText(loaded.tick_direction);minor.setChecked(loaded.show_minor_ticks);legend.setChecked(loaded.legend_visible);legend_loc.setCurrentText(loaded.legend_location);legend_font.setValue(loaded.legend_font_size);science.setCurrentText(loaded.science_style);no_latex.setChecked(loaded.use_no_latex);figw.setValue(loaded.figure_width);figh.setValue(loaded.figure_height);dpi.setValue(loaded.export_dpi);transparent.setChecked(loaded.transparent_export)
+                title.setText(loaded.title);xlabel.setText(loaded.xlabel);ylabel.setText(loaded.ylabel);width.setValue(loaded.line_width);style.setCurrentText(loaded.line_style);opacity.setValue(loaded.opacity);font.setValue(loaded.font_size);title_font.setValue(loaded.title_font_size);tick_font.setValue(loaded.tick_font_size);grid.setChecked(loaded.show_grid);logy.setChecked(loaded.log_y);chosen["value"]=loaded.color;color_btn.setText(loaded.color);bg["value"]=loaded.background_color;bg_btn.setText(loaded.background_color);top.setChecked(loaded.show_top_spine);right.setChecked(loaded.show_right_spine);left.setChecked(loaded.show_left_spine);bottom.setChecked(loaded.show_bottom_spine);spine.setValue(loaded.spine_width);tickdir.setCurrentText(loaded.tick_direction);minor.setChecked(loaded.show_minor_ticks);legend.setChecked(loaded.legend_visible);legend_loc.setCurrentText(loaded.legend_location);legend_font.setValue(loaded.legend_font_size);science.setCurrentText(loaded.science_style);no_latex.setChecked(loaded.use_no_latex);figw.setValue(loaded.figure_width);figh.setValue(loaded.figure_height);dpi.setValue(loaded.export_dpi);qt_dpi.setValue(loaded.qt_export_dpi);transparent.setChecked(loaded.transparent_export)
                 representation.setCurrentText(loaded.general_trace_mode);marker.setCurrentText(loaded.general_marker_shape);marker_size.setValue(loaded.general_marker_size);marker_fill.setChecked(loaded.general_marker_filled);marker_edge_width.setValue(loaded.general_marker_edge_width)
                 x_ticks.setCurrentText(loaded.x_tick_mode);x_step.setValue(loaded.x_tick_step);y_ticks.setCurrentText(loaded.y_tick_mode);y_step.setValue(loaded.y_tick_step)
                 x_limits_on.setChecked(loaded.x_limits is not None);y_limits_on.setChecked(loaded.y_limits is not None)
@@ -2570,16 +2574,45 @@ class MainWindow(QtWidgets.QMainWindow):
                 return True
         return super().eventFilter(watched, event)
 
+    def _preferred_export_backend(self):
+        return default_export_backend(self.data_mode, self.overlay_active)
+
+    def _refresh_export_buttons(self):
+        if self._preferred_export_backend() == "qt":
+            self.export_qt_btn.setText("Export plot (Qt · hi-res)")
+            self.export_qt_btn.setToolTip("Default for single MS spectra: preserve visible Qt style and annotations; 600-DPI PNG or vector SVG")
+            self.export_plot_btn.setText("Export with Matplotlib")
+            self.export_plot_btn.setToolTip("Alternative: rebuild data using Matplotlib / SciencePlots; PNG, SVG, PDF or TIFF")
+        else:
+            self.export_qt_btn.setText("Export plot (Matplotlib)")
+            self.export_qt_btn.setToolTip("Default for general plotting, HPLC and overlays: publish as PNG, SVG, PDF or TIFF")
+            self.export_plot_btn.setText("Export Qt view")
+            self.export_plot_btn.setToolTip("Alternative: preserve the exact visible Qt plot; high-resolution PNG or vector SVG")
+
+    def _export_default_plot(self):
+        if self._preferred_export_backend() == "qt":
+            return self._export_current_view()
+        return self._export_plot()
+
+    def _export_alternate_plot(self):
+        if self._preferred_export_backend() == "qt":
+            return self._export_plot()
+        return self._export_current_view()
+
     def _plot_export_context_menu(self, global_pos):
         menu = QtWidgets.QMenu(self)
-        snapshot = menu.addAction("Export visible Qt plot (PNG / SVG)…")
-        publication = menu.addAction("Export publication figure (PNG / SVG / PDF / TIFF)…")
+        qt_action = menu.addAction("Export Qt view (high-resolution PNG / vector SVG)…")
+        mpl_action = menu.addAction("Export Matplotlib figure (PNG / SVG / PDF / TIFF)…")
+        if self._preferred_export_backend() == "qt":
+            menu.setDefaultAction(qt_action)
+        else:
+            menu.setDefaultAction(mpl_action)
         menu.addSeparator()
         reset = menu.addAction("Reset plot view")
         selected = menu.exec(global_pos)
-        if selected is snapshot:
+        if selected is qt_action:
             self._export_current_view()
-        elif selected is publication:
+        elif selected is mpl_action:
             self._export_plot()
         elif selected is reset:
             self._reset_plot_view()
@@ -2591,7 +2624,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         path, selected_filter = QtWidgets.QFileDialog.getSaveFileName(
             self, "Export current Qt view", "current_view.png",
-            "High-resolution PNG (*.png);;Vector SVG (*.svg)")
+            "Qt-style high-resolution PNG (*.png);;Qt vector SVG (*.svg)")
         if not path:
             return
         try:
@@ -2600,10 +2633,10 @@ class MainWindow(QtWidgets.QMainWindow):
             saved = export_visible_qt_plot(
                 view, path,
                 width_inches=self.plot_settings.figure_width,
-                dpi=self.plot_settings.export_dpi,
+                dpi=self.plot_settings.qt_export_dpi,
                 background=self.plot_settings.background_color,
             )
-            self.statusBar().showMessage(f"Saved visible Qt plot: {saved}", 10000)
+            self.statusBar().showMessage(f"Saved Qt plot ({self.plot_settings.qt_export_dpi} DPI for PNG): {saved}", 10000)
         except Exception as exc:
             self._show_error(exc)
 

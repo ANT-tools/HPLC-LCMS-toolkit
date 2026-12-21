@@ -71,12 +71,14 @@ def test_real_qt_png_and_svg_current_view(tmp_path):
         widget.setXRange(1.5, 2.5)
         widget.show()
         app.processEvents()
-        png = export_visible_qt_plot(widget, tmp_path/'visible.png', width_inches=7, dpi=300)
-        svg = export_visible_qt_plot(widget, tmp_path/'visible.svg', width_inches=7, dpi=300)
+        original_range = widget.getViewBox().viewRange()
+        png = export_visible_qt_plot(widget, tmp_path/'visible.png', width_inches=7, dpi=600)
+        svg = export_visible_qt_plot(widget, tmp_path/'visible.svg', width_inches=7, dpi=600)
+        assert widget.getViewBox().viewRange() == original_range
         size = QtGui.QImageReader(str(png)).size()
-        assert size.width() == 2100
+        assert size.width() == 4200
         assert size.height() > 800
-        assert abs(QtGui.QImageReader(str(png)).read().dotsPerMeterX() - round(300 / 0.0254)) <= 2
+        assert abs(QtGui.QImageReader(str(png)).read().dotsPerMeterX() - round(600 / 0.0254)) <= 2
         assert '<svg' in svg.read_text(encoding='utf-8')[:4000]
         assert svg.stat().st_size > 500
         root = ET.parse(svg).getroot()

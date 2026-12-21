@@ -68,3 +68,37 @@ on Windows remains a release acceptance check. No science algorithms changed.
 The current-data check now prioritizes a visible overlay over the selected
 General Plot table. This prevents an overlay export from being incorrectly
 blocked when a previously loaded generic source trace is no longer selected.
+
+
+## Follow-up: Qt-style MS export and sharper PNG
+
+For an individual mass spectrum (including direct injection), **Export plot
+(Qt · hi-res)** is the primary toolbar action. This preserves the visible
+m/z and intensity ranges, Qt tick/peak-label styling, and annotations.
+**Export with Matplotlib** remains available, including for PDF/TIFF.
+For General Plot, HPLC/DAD and overlays, the original Matplotlib export
+remains primary; the other button offers Qt view export. The right-click
+menu always offers both backends, with the appropriate one preferred.
+
+The high-resolution Qt PNG now **rasterizes the Qt vector drawing at the
+selected target pixel count**, rather than stretching an image already
+rendered at the screen resolution. Default Qt export is **600 DPI** at the
+selected figure width, e.g., 9 in × 600 = **5,400 pixels** across; output
+height follows the visible plot aspect ratio. Matplotlib retains its
+independent default of 300 DPI. Configure either in **Plot settings →
+Publication/export**; style presets save both. SVG remains vector regardless
+of the DPI setting, and text is laid out with the screen DPI to avoid the
+previous oversized-label issue. The Qt DPI field is not an SVG resolution
+control.
+
+The Qt export matches the *visible* data display; it is not a promise that
+screen-level peak decimation will be disabled or additional unplotted data
+will be introduced. Use a numerical-data export for quantitative work.
+
+### Testing from your existing Analysis Engines environment (no new Conda env)
+
+In Spyder, keep Analysis Engines selected, restart its kernel, and launch
+`run_gui.py` as usual. For an optional standalone check, run
+`python tools/check_qt_export_windows.py` from **the same environment** in
+Anaconda Prompt and compare the PNG and SVG. Then inspect an experimental
+MS spectrum from the right-click menu; this remains required for release.

@@ -30,15 +30,15 @@ view.show()
 app.processEvents()
 folder = Path(os.environ.get('LCMS_QT_EXPORT_TEST_DIR', str(Path(tempfile.gettempdir()) / 'lcms_qt_export_test'))).resolve()
 folder.mkdir(parents=True, exist_ok=True)
-png = export_visible_qt_plot(view, folder / 'qt_view.png', width_inches=9, dpi=300)
-svg = export_visible_qt_plot(view, folder / 'qt_view.svg', width_inches=9, dpi=300)
+png = export_visible_qt_plot(view, folder / 'qt_view.png', width_inches=9, dpi=600)
+svg = export_visible_qt_plot(view, folder / 'qt_view.svg', width_inches=9, dpi=600)
 size = QtGui.QImageReader(str(png)).size()
-assert size.width() == 2700, f'Unexpected PNG width {size.width()}'
+assert size.width() == 5400, f'Unexpected PNG width {size.width()}'
 assert '<svg' in svg.read_text(encoding='utf-8')[:4000]
 from xml.etree import ElementTree as ET
 svg_root = ET.parse(svg).getroot()
 assert int(float(svg_root.attrib['viewBox'].split()[2])) == view.viewport().width(), 'SVG viewBox should match the viewport'
-print('PASS: high-DPI Qt PNG', size.width(), 'x', size.height())
+print('PASS: vector-rendered 600-DPI Qt PNG', size.width(), 'x', size.height())
 print('PASS: Qt vector SVG', svg.stat().st_size, 'bytes')
 print('Open and compare the PNG and SVG:', folder)
 view.close()
