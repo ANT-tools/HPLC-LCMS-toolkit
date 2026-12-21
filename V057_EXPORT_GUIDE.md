@@ -13,7 +13,13 @@ including its current zoom, axis labels, annotations and stacked panels.
   determine its size. At 9 inches and 300 DPI, a typical landscape graph is
   about 2700 pixels wide, not the 900-pixel on-screen width.
 - SVG: Qt vector drawing of the visible QGraphicsView. This uses QtSvg rather
-  than the pyqtgraph context-menu SVG exporter.
+  than the pyqtgraph context-menu SVG exporter. **SVG is rendered in native
+  viewport coordinates at screen logical DPI**, keeping axis ticks and labels
+  at their on-screen proportions (it does not use PNG export DPI settings).
+  SVG remains scalable to any print size without losing resolution.
+- PNG font layout is painted at the screen logical DPI, then the requested
+  physical DPI is attached as metadata *after* the image is drawn. This prevents
+  300-DPI image metadata from accidentally magnifying text inside the graph.
 - Export dimensions preserve the aspect ratio of the visible plot. Huge sizes
   are capped to guard against running out of memory.
 - The Qt snapshot uses the *live Qt* styling approximation. SciencePlots styles
@@ -40,6 +46,8 @@ In the same Anaconda/Spyder environment where the application works:
 ```bat
 python tools\check_qt_export_windows.py
 ```
+
+The smoke test keeps `qt_view.png` and `qt_view.svg` under your system's temporary `lcms_qt_export_test` folder and prints that path. Open both files to compare them.
 
 Then test manually:
 

@@ -74,19 +74,24 @@ def export_visible_qt_plot(view, filename: str | Path, *,
     if suffix not in (".png", ".svg"):
         raise ValueError("Current-display export supports PNG and SVG. Use publication export for PDF/TIFF.")
     size = view.viewport().size()
-    width, height = display_export_dimensions(size.width(), size.height(), width_inches, dpi)
+    # Match the *live screen* font/layout DPI while QPainter paints.  Applying
+    # the publication DPI (e.g. 300) as the paint-device DPI makes pyqtgraph
+    # AxisItem tick labels grow 300/96 times and can compound its internal
+    # text transforms.  SVG is resolution independent; it needs no 300-DPI
+    # canvas at all.  Qt's output-device DPI must match the screen for fonts.
+    screen_dpi = max(72, min(240, round(float(view.logicalDpiX()))))
     source = QtCore.QRect(0, 0, size.width(), size.height())
-    target = QtCore.QRectF(0, 0, width, height)
 
     if suffix == ".png":
+        width, height = display_export_dimensions(
+            size.width(), size.height(), width_inches, dpi)
+        target = QtCore.QRectF(0, 0, width, height)
         image = QtGui.QImage(width, height, QtGui.QImage.Format.Format_ARGB32_Premultiplied)
         if image.isNull():
             raise MemoryError("Could not allocate high-resolution export image")
         image.fill(QtGui.QColor(background))
-        # Embed the intended physical resolution for publishing/print software.
-        dots_per_meter = round(dpi / 0.0254)
-        image.setDotsPerMeterX(dots_per_meter)
-        image.setDotsPerMeterY(dots_per_meter)
+        image.setDotsPerMeterX(round(screen_dpi / 0.0254))
+        image.setDotsPerMeterY(round(screen_dpi / 0.0254))
         painter = QtGui.QPainter(image)
         try:
             painter.setRenderHints(QtGui.QPainter.RenderHint.Antialiasing |
@@ -95,26 +100,34 @@ def export_visible_qt_plot(view, filename: str | Path, *,
             view.render(painter, target, source, QtCore.Qt.AspectRatioMode.KeepAspectRatio)
         finally:
             painter.end()
+        # Physical PNG resolution is output metadata, not a QPainter layout
+        # setting.  Write it only after painting; fonts should retain their
+        # original on-screen size relative to the scaled graph.
+        image.setDotsPerMeterX(round(dpi / 0.0254))
+        image.setDotsPerMeterY(round(dpi / 0.0254))
         if not image.save(str(path), "PNG"):
             raise OSError(f"Qt could not write PNG: {path}")
     else:
-        # QtSvg is provided by PySide6 Essentials (part of the toolkit's Qt
-        # dependency) and draws lines, paths, and text as vectors where possible.
+        # Use the viewport's native coordinate space for a true vector copy
+        # of the current view.  Increasing the SVG viewBox dimensions or its
+        # DPI does not improve vector resolution; it distorts Qt/pyqtgraph
+        # text layout on many Windows/Qt builds.
         from PySide6.QtSvg import QSvgGenerator
         generator = QSvgGenerator()
         generator.setFileName(str(path))
-        generator.setSize(QtCore.QSize(width, height))
-        generator.setViewBox(QtCore.QRect(0, 0, width, height))
+        generator.setSize(QtCore.QSize(size.width(), size.height()))
+        generator.setViewBox(source)
         generator.setTitle("HPLC / LC-MS Toolkit — visible plot")
-        generator.setResolution(dpi)
+        generator.setResolution(screen_dpi)
         painter = QtGui.QPainter(generator)
         if not painter.isActive():
             raise OSError(f"Could not initialize SVG export: {path}")
         try:
             painter.setRenderHints(QtGui.QPainter.RenderHint.Antialiasing |
                                    QtGui.QPainter.RenderHint.TextAntialiasing)
-            painter.fillRect(target, QtGui.QColor(background))
-            view.render(painter, target, source, QtCore.Qt.AspectRatioMode.KeepAspectRatio)
+            painter.fillRect(QtCore.QRectF(source), QtGui.QColor(background))
+            view.render(painter, QtCore.QRectF(source), source,
+                        QtCore.Qt.AspectRatioMode.KeepAspectRatio)
         finally:
             painter.end()
         if not path.is_file() or path.stat().st_size < 100:

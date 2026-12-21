@@ -2,6 +2,13 @@
 
 ## v0.5.7 — Qt and publication export corrections
 
+- Follow-up SVG fix: use the Qt viewport's native size and screen logical DPI
+  for vector export, preventing outsized, clipped tick labels on Windows.
+- PNG fix: separate painter font/layout DPI from PNG physical-resolution metadata,
+  so increasing exported image resolution does not enlarge text disproportionately.
+- Strengthened SVG font-geometry regression checks; Windows smoke-test artifacts
+  are preserved for visual inspection.
+
 - New `Export current view` command produces high-resolution Qt PNG or vector QtSvg SVG from the visible plot, preserving current zoom and annotations.
 - Right-click plot menu now routes to the toolkit exporters instead of pyqtgraph's version-sensitive built-in SVG/image exporters.
 - Separate `Export publication figure` action retains Matplotlib full-data export and optional SciencePlots styles.
