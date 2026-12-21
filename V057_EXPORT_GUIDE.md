@@ -13,7 +13,13 @@ including its current zoom, axis labels, annotations and stacked panels.
   determine its size. At 9 inches and 300 DPI, a typical landscape graph is
   about 2700 pixels wide, not the 900-pixel on-screen width.
 - SVG: Qt vector drawing of the visible QGraphicsView. This uses QtSvg rather
-  than the pyqtgraph context-menu SVG exporter.
+  than the pyqtgraph context-menu SVG exporter. **SVG is rendered in native
+  viewport coordinates at screen logical DPI**, keeping axis ticks and labels
+  at their on-screen proportions (it does not use PNG export DPI settings).
+  SVG remains scalable to any print size without losing resolution.
+- PNG font layout is painted at the screen logical DPI, then the requested
+  physical DPI is attached as metadata *after* the image is drawn. This prevents
+  300-DPI image metadata from accidentally magnifying text inside the graph.
 - Export dimensions preserve the aspect ratio of the visible plot. Huge sizes
   are capped to guard against running out of memory.
 - The Qt snapshot uses the *live Qt* styling approximation. SciencePlots styles
@@ -41,6 +47,8 @@ In the same Anaconda/Spyder environment where the application works:
 python tools\check_qt_export_windows.py
 ```
 
+The smoke test keeps `qt_view.png` and `qt_view.svg` under your system's temporary `lcms_qt_export_test` folder and prints that path. Open both files to compare them.
+
 Then test manually:
 
 1. Load a general `.csv`/`.dpt` and change the X axis to Integers.
@@ -60,3 +68,37 @@ on Windows remains a release acceptance check. No science algorithms changed.
 The current-data check now prioritizes a visible overlay over the selected
 General Plot table. This prevents an overlay export from being incorrectly
 blocked when a previously loaded generic source trace is no longer selected.
+
+
+## Follow-up: Qt-style MS export and sharper PNG
+
+For an individual mass spectrum (including direct injection), **Export plot
+(Qt · hi-res)** is the primary toolbar action. This preserves the visible
+m/z and intensity ranges, Qt tick/peak-label styling, and annotations.
+**Export with Matplotlib** remains available, including for PDF/TIFF.
+For General Plot, HPLC/DAD and overlays, the original Matplotlib export
+remains primary; the other button offers Qt view export. The right-click
+menu always offers both backends, with the appropriate one preferred.
+
+The high-resolution Qt PNG now **rasterizes the Qt vector drawing at the
+selected target pixel count**, rather than stretching an image already
+rendered at the screen resolution. Default Qt export is **600 DPI** at the
+selected figure width, e.g., 9 in × 600 = **5,400 pixels** across; output
+height follows the visible plot aspect ratio. Matplotlib retains its
+independent default of 300 DPI. Configure either in **Plot settings →
+Publication/export**; style presets save both. SVG remains vector regardless
+of the DPI setting, and text is laid out with the screen DPI to avoid the
+previous oversized-label issue. The Qt DPI field is not an SVG resolution
+control.
+
+The Qt export matches the *visible* data display; it is not a promise that
+screen-level peak decimation will be disabled or additional unplotted data
+will be introduced. Use a numerical-data export for quantitative work.
+
+### Testing from your existing Analysis Engines environment (no new Conda env)
+
+In Spyder, keep Analysis Engines selected, restart its kernel, and launch
+`run_gui.py` as usual. For an optional standalone check, run
+`python tools/check_qt_export_windows.py` from **the same environment** in
+Anaconda Prompt and compare the PNG and SVG. Then inspect an experimental
+MS spectrum from the right-click menu; this remains required for release.
