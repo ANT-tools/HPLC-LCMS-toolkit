@@ -140,7 +140,7 @@ def save_project(path, *, general_traces=(), general_datasets=(), sequence=None,
         with zipfile.ZipFile(tmp_name,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=5,allowZip64=True) as z:
             w=_ArchiveWriter(z)
             state={"format":"HPLC-LCMS-Toolkit session", "format_version":VERSION,
-                   "application_version":"6.0.0", "created_utc":datetime.now(timezone.utc).isoformat(),
+                   "application_version":"6.1.0", "created_utc":datetime.now(timezone.utc).isoformat(),
                    "source_mode":"portable" if include_originals else "linked",
                    "plot_settings":(plot_settings or PlotSettings()).to_dict(),
                    "ui_state":_plain(ui_state or {}),

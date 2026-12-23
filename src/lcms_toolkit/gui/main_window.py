@@ -256,7 +256,7 @@ class ChemDrawSelectionDialog(QtWidgets.QDialog):
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("HPLC / LC-MS Toolkit v6.0.0")
+        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.0")
         self.resize(1500, 900)
 
         self.sequence = None
@@ -318,6 +318,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._autosave_timer.setInterval(5 * 60 * 1000)
         self._autosave_timer.timeout.connect(self._autosave_session)
         self._autosave_timer.start()
+        self._composition_state = {}
         self._general_colors = ["#4C78A8", "#F58518", "#54A24B", "#E45756", "#72B7B2", "#B279A2", "#FF9DA6", "#9D755D"]
 
         self._build_ui()
@@ -427,6 +428,11 @@ class MainWindow(QtWidgets.QMainWindow):
         rbf.addRow(self.general_baseline_button)
         rbf.addRow(self.general_baseline_export_btn)
         gv.addWidget(rb)
+        self.general_composition_btn = QtWidgets.QPushButton("Composition plots: stacked bars / area…")
+        self.general_composition_btn.setToolTip(
+            "Create 100% stacked bars, stacked areas or composition vs cycle with SD "
+            "from a General Plot dataset. Account for glycine residues per product.")
+        gv.addWidget(self.general_composition_btn)
         gv.addWidget(QtWidgets.QLabel("Plot settings → Trace: points/lines; Axes: integer ticks and ranges."))
         self.general_controls.setVisible(False); lyt.addWidget(self.general_controls)
 
@@ -620,7 +626,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.general_dataset_combo.currentIndexChanged.connect(self._general_dataset_changed); self.general_x_combo.currentIndexChanged.connect(self._general_columns_changed)
         self.general_add_y_btn.clicked.connect(self._general_add_checked_y); self.general_trace_list.itemChanged.connect(self._general_trace_item_changed)
         self.general_display_combo.currentIndexChanged.connect(self._draw_general); self.general_normalize_combo.currentIndexChanged.connect(self._draw_general); self.general_global_offset.valueChanged.connect(self._draw_general)
-        self.general_subtract_btn.clicked.connect(self._general_subtract); self.general_smooth_btn.clicked.connect(self._general_smooth); self.general_baseline_button.clicked.connect(self._general_correct_baseline); self.general_baseline_export_btn.clicked.connect(self._general_export_trace_csv); self.general_remove_trace_btn.clicked.connect(self._general_remove_selected); self.general_edit_trace_btn.clicked.connect(self._general_edit_selected_trace); self.general_error_btn.clicked.connect(self._general_configure_errors); self.general_clear_btn.clicked.connect(self._general_clear_workspace)
+        self.general_subtract_btn.clicked.connect(self._general_subtract); self.general_smooth_btn.clicked.connect(self._general_smooth); self.general_baseline_button.clicked.connect(self._general_correct_baseline); self.general_baseline_export_btn.clicked.connect(self._general_export_trace_csv)
+        self.general_composition_btn.clicked.connect(self._open_composition_dialog); self.general_remove_trace_btn.clicked.connect(self._general_remove_selected); self.general_edit_trace_btn.clicked.connect(self._general_edit_selected_trace); self.general_error_btn.clicked.connect(self._general_configure_errors); self.general_clear_btn.clicked.connect(self._general_clear_workspace)
         self.injection_list.currentRowChanged.connect(self._select_injection); self.signal_view_combo.currentIndexChanged.connect(self._switch_signal_view); self.polarity_combo.currentTextChanged.connect(self._refresh_spectrum); self.aggregate_combo.currentTextChanged.connect(self._refresh_spectrum)
         self.hplc_detector_combo.currentIndexChanged.connect(self._select_hplc_dataset); self.hplc_channel_combo.currentIndexChanged.connect(self._refresh_chromatogram)
         self.hplc_trace_list.itemChanged.connect(self._refresh_hplc_visibility); self.hplc_display_combo.currentIndexChanged.connect(self._refresh_hplc_visibility)
@@ -961,6 +968,20 @@ class MainWindow(QtWidgets.QMainWindow):
         self.general_traces.extend(created)
         self._refresh_general_trace_list();self._draw_general(reset_view=True)
         self.statusBar().showMessage(f"Baseline-corrected {len(selected)} trace(s). Raw traces and fitted baselines are retained; check them to compare.")
+
+    def _open_composition_dialog(self):
+        """Create figure from already-loaded tables; persist builder choices in .hplcms."""
+        if not self.general_datasets:
+            QtWidgets.QMessageBox.information(
+                self, "Composition plots", "First load a wide-format Cycle + species CSV/TSV using General Plot: CSV / TXT / WDF…")
+            return
+        from lcms_toolkit.gui.composition_dialog import CompositionDialog
+        dialog = CompositionDialog(self.general_datasets, self._composition_state, parent=self)
+        dialog.exec()
+        new_state = dialog.settings()
+        if new_state != self._composition_state:
+            self._composition_state = new_state
+            self._mark_session_dirty()
 
     def _general_export_trace_csv(self):
         selected=self._selected_general_indices()
@@ -1344,7 +1365,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _session_update_title(self):
         suffix=f" — {self._session_path.name}" if self._session_path else " — unsaved session"
-        self.setWindowTitle("HPLC / LC-MS Toolkit v6.0.0"+suffix+(" *" if self._session_dirty else ""))
+        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.0"+suffix+(" *" if self._session_dirty else ""))
 
     def _session_ui_state(self):
         ranges = None
@@ -1363,6 +1384,7 @@ class MainWindow(QtWidgets.QMainWindow):
              general_display=self.general_display_combo.currentText(),
              general_normalize=self.general_normalize_combo.currentText(),
              general_offset=self.general_global_offset.value(),
+             composition_state=self._composition_state,
              hplc_detector=self.hplc_detector_combo.currentData(),
              hplc_display=self.hplc_display_combo.currentText(),
              hplc_active_channel=self.hplc_channel_combo.currentData(),
@@ -1495,6 +1517,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.export_results_btn.setEnabled(project.oligo_result is not None)
             if self.current_molecule is not None:self._show_molecule_summary(self.current_molecule)
             st=project.ui_state
+            self._composition_state = dict(st.get("composition_state", {}))
             self.general_display_combo.setCurrentText(st.get("general_display","Overlay selected traces"))
             self.general_normalize_combo.setCurrentText(st.get("general_normalize","None"))
             self.general_global_offset.setValue(float(st.get("general_offset",0)))

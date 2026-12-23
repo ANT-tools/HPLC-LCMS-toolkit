@@ -1,3 +1,12 @@
+## v6.1.0 — Composition plotting
+
+- Added 100% stacked categorical bars, stacked areas across numeric cycles and separate component trends ± SD.
+- Support explicit molecule-versus-residue normalization with editable glycine-residue weights and DKP assignments.
+- Accept independent reaction replicates and calculate per-cycle sample SD without treating timepoints as replicates.
+- Added dedicated Matplotlib/Qt composition preview, SVG/PNG/PDF/TIFF figure and CSV/metadata export.
+- Save composition builder state in version-1 `.hplcms` analysis sessions.
+- Kept direct-inject MS Qt export and v6.0 scientific features intact.
+
 # Changelog
 
 ## v0.5.7 — Qt and publication export corrections

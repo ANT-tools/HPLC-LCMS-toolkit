@@ -2,7 +2,7 @@
 setlocal EnableExtensions
 cd /d "%~dp0"
 echo ============================================================
-echo HPLC / LC-MS Toolkit v6.0 - INSTALL INTO EXISTING CONDA ENV
+echo HPLC / LC-MS Toolkit v6.1 - INSTALL INTO EXISTING CONDA ENV
  echo ============================================================
 echo This does NOT create or modify a separate toolkit environment.
 echo Please edit toolkit_env.bat if your existing environment is named differently.
