@@ -153,3 +153,38 @@ def test_invalid_session_rejected_without_executing_code(tmp_path):
     with zipfile.ZipFile(p,'w') as z:
         z.writestr('session.json',json.dumps({'format':'invalid','format_version':1}))
     with pytest.raises(ValueError,match="Incompatible"):load_project(p)
+
+
+def test_multiscan_packed_buffers_roundtrip(tmp_path):
+    source=tmp_path/'multi.D';source.mkdir()
+    scans=(MassScan(0.0,np.array([100,101.]),np.array([10,11.])),
+           MassScan(0.5,np.array([50.]),np.array([20.])),
+           MassScan(1.0,np.array([75.,90.,120.]),np.array([3.,4.,5.])))
+    channel=MSChannel('MS positive','positive',scans,source)
+    seq=Sequence(name='Multi',source=source,injections=[Injection('M1','M1',source,channels={'positive':channel})])
+    saved=save_project(tmp_path/'packed.hplcms',sequence=seq)
+    with zipfile.ZipFile(saved) as f:
+        meta=json.loads(f.read('session.json'))
+        ch=meta['sequence']['injections'][0]['channels']['positive']
+        assert ch['scan_lengths']==[2,1,3]
+        assert ch['scan_mz'] in f.namelist()
+    restored=load_project(saved)
+    try:
+        ch=restored.sequence.injections[0].channels['positive']
+        assert [s.time_min for s in ch.scans]==[0.,.5,1.]
+        assert [len(s.mz) for s in ch.scans]==[2,1,3]
+        assert ch.scans[-1].mz.tolist()==[75.,90.,120.]
+    finally:restored.cleanup()
+
+
+def test_oligohunter_result_metadata_restored(tmp_path):
+    from lcms_toolkit.analysis.oligohunter import OligoHunterResult
+    obj=OligoHunterResult(hits=[],monomer_mass=71.0371,n_min=2,n_max=20,polarity='positive',
+                          tolerance=.3,tolerance_unit='Da',monomer_name='Alanine',isotope_matching=False)
+    f=save_project(tmp_path/'oligohunter.hplcms',oligo_result=obj)
+    loaded=load_project(f)
+    try:
+        assert loaded.oligo_result.n_max==20
+        assert loaded.oligo_result.monomer_name=='Alanine'
+        assert loaded.oligo_result.tolerance==.3
+    finally:loaded.cleanup()

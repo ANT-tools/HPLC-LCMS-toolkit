@@ -1365,6 +1365,12 @@ class MainWindow(QtWidgets.QMainWindow):
              general_offset=self.general_global_offset.value(),
              hplc_detector=self.hplc_detector_combo.currentData(),
              hplc_display=self.hplc_display_combo.currentText(),
+             hplc_active_channel=self.hplc_channel_combo.currentData(),
+             hplc_visible=[[self.hplc_trace_list.item(i).data(QtCore.Qt.ItemDataRole.UserRole)[0],
+                            self.hplc_trace_list.item(i).data(QtCore.Qt.ItemDataRole.UserRole)[1]]
+                            for i in range(self.hplc_trace_list.count())
+                            if self.hplc_trace_list.item(i).checkState()==QtCore.Qt.CheckState.Checked
+                            and self.hplc_trace_list.item(i).data(QtCore.Qt.ItemDataRole.UserRole)],
              overlay_active=self.overlay_active,
              overlay_norm=self.overlay_norm_combo.currentText(),
              overlay_offset=self.overlay_offset_spin.value(),
@@ -1532,7 +1538,17 @@ class MainWindow(QtWidgets.QMainWindow):
                     self.hplc_display_combo.setCurrentText(st.get("hplc_display",self.hplc_display_combo.currentText()))
                     idx=self.hplc_detector_combo.findData(st.get("hplc_detector"))
                     if idx>=0:self.hplc_detector_combo.setCurrentIndex(idx)
+                    active=self.hplc_channel_combo.findData(st.get("hplc_active_channel"))
+                    if active>=0:self.hplc_channel_combo.setCurrentIndex(active)
+                    if "hplc_visible" in st:
+                        selected={tuple(x) for x in st["hplc_visible"]}
+                        self.hplc_trace_list.blockSignals(True)
+                        for i in range(self.hplc_trace_list.count()):
+                            item=self.hplc_trace_list.item(i)
+                            item.setCheckState(QtCore.Qt.CheckState.Checked if item.data(QtCore.Qt.ItemDataRole.UserRole) in selected else QtCore.Qt.CheckState.Unchecked)
+                        self.hplc_trace_list.blockSignals(False)
                 self._rt_region=tuple(st["rt_region"]) if st.get("rt_region") else None
+                if self._rt_region is not None:self.region_label.setText(f"RT {self._rt_region[0]:.4f} – {self._rt_region[1]:.4f} min")
                 if self.data_mode=="HPLC":
                     self._draw_chromatogram(reset_view=False)
                 elif self.data_mode=="MS" and self.spectrum is not None:

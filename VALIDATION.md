@@ -1,6 +1,6 @@
 # v6.0.0 testing status
 
-Automated suite: **100 passed, 1 skipped** in the Linux build environment (Python 3.13). The skip covers Windows/Qt integration because PySide6 is unavailable in that environment. The compiled wheel was built successfully.
+Automated suite: **102 passed, 1 skipped** in the Linux build environment (Python 3.13). The skip covers Windows/Qt integration because PySide6 is unavailable in that environment. The compiled wheel was built successfully.
 
 To verify on your Windows machine with Analysis Engines, run:
 

@@ -17,7 +17,7 @@ if errorlevel 1 (
 )
 python -c "import sys; assert sys.version_info >= (3,10), 'Python 3.10 or newer required';print('Using',sys.executable)"
 if errorlevel 1 goto :fail
-python -m pip uninstall -y rainbow
+REM A conflicting rainbow package can be removed manually if validation fails.
 python -m pip install -e .
 if errorlevel 1 goto :fail
 python -c "import PySide6, pyqtgraph, scipy, rainbow; assert callable(getattr(rainbow, 'read', None));print('Dependencies verified')"

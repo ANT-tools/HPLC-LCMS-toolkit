@@ -175,10 +175,16 @@ def save_project(path, *, general_traces=(), general_datasets=(), sequence=None,
                     ij=_fields_without(inj,{"channels","chromatograms"})
                     ij["channels"]={}
                     for key,ch in inj.channels.items():
-                        cd=_fields_without(ch,{"scans"}); cd["scans"]=[]
-                        for scan in ch.scans:
-                            cd["scans"].append({"time_min":scan.time_min,"tic":scan.tic,
-                                                "mz":w.array(scan.mz),"intensity":w.array(scan.intensity)})
+                        # Pack variable-length scans into two numeric buffers,
+                        # rather than writing tens of thousands of tiny .npy
+                        # ZIP members for long LC-MS acquisitions.
+                        cd=_fields_without(ch,{"scans"})
+                        lengths=[len(scan.mz) for scan in ch.scans]
+                        cd["scan_lengths"]=lengths
+                        cd["scan_times"]=[float(scan.time_min) for scan in ch.scans]
+                        cd["scan_tics"]=[None if scan.tic is None else int(scan.tic) for scan in ch.scans]
+                        cd["scan_mz"]=w.array(np.concatenate([sc.mz for sc in ch.scans]) if ch.scans else np.array([],dtype=float))
+                        cd["scan_intensity"]=w.array(np.concatenate([sc.intensity for sc in ch.scans]) if ch.scans else np.array([],dtype=float))
                         ij["channels"][key]=cd
                     ij["chromatograms"]={}
                     for key,d in inj.chromatograms.items():
@@ -271,6 +277,12 @@ def load_project(path) -> LoadedProject:
                 datasets.append(TabularDataset(name=item["name"],source_path=source(item["source_path"]),
                     frame=pd.read_csv(StringIO(z.read(item["table"]).decode("utf-8"))),
                     delimiter=item["delimiter"],encoding=item["encoding"]))
+            # Keep trace/table source identity aligned even when a project made
+            # on Linux is opened on Windows or portable originals are relocated.
+            for original,dataset in zip(st.get("general_datasets",[]),datasets):
+                for tr in traces:
+                    if tr.source == original["source_path"]:
+                        tr.source = str(dataset.source_path)
             overlays=[]
             for item in st.get("overlay_traces",[]):
                 v=dict(item);v["x"]=r.array(v["x"]);v["y"]=r.array(v["y"])
@@ -282,8 +294,21 @@ def load_project(path) -> LoadedProject:
                 for ij in sd["injections"]:
                     channels={}
                     for key,cd in ij.get("channels",{}).items():
-                        scans=tuple(MassScan(time_min=sc["time_min"],tic=sc.get("tic"),
-                                              mz=r.array(sc["mz"]),intensity=r.array(sc["intensity"])) for sc in cd["scans"])
+                        if "scan_lengths" in cd:
+                            lengths=[int(n) for n in cd["scan_lengths"]]
+                            mz_all=r.array(cd["scan_mz"]);intensity_all=r.array(cd["scan_intensity"])
+                            if any(n<0 for n in lengths) or sum(lengths)!=len(mz_all) or len(intensity_all)!=len(mz_all):
+                                raise ValueError("Corrupted packed MS channel lengths")
+                            offsets=np.cumsum([0]+lengths)
+                            scans=tuple(MassScan(time_min=t,tic=tic,
+                                mz=mz_all[offsets[i]:offsets[i+1]],intensity=intensity_all[offsets[i]:offsets[i+1]])
+                                for i,(t,tic) in enumerate(zip(cd["scan_times"],cd["scan_tics"])))
+                            if len(scans)!=len(lengths):raise ValueError("Corrupted MS scan metadata")
+                        else:
+                            # Read support for early format-v1 sessions written
+                            # before scan packing was introduced.
+                            scans=tuple(MassScan(time_min=sc["time_min"],tic=sc.get("tic"),
+                                                  mz=r.array(sc["mz"]),intensity=r.array(sc["intensity"])) for sc in cd["scans"])
                         channels[key]=MSChannel(name=cd["name"],polarity=cd["polarity"],scans=scans,
                             source_path=source(cd["source_path"]),metadata=cd.get("metadata",{}))
                     chromatograms={}
