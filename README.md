@@ -1,3 +1,7 @@
+# HPLC/LC-MS Toolkit v6.1.0
+
+**New in v6.1:** 100% stacked bars, stacked area plots and replicate composition trends with SD. See `V610_COMPOSITION_GUIDE.md`.
+
 # HPLC / LC–MS Toolkit v6.0.0
 
 **New:** Save/open complete analysis sessions (`.hplcms`); portable projects including original data; autosave/recovery; and General Plot error bars or shaded uncertainty bands from columns, fixed/percent uncertainty, or independent replicates (SD, SEM, t-based 95% CI and range).
