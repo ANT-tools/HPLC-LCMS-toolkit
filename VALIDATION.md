@@ -1,3 +1,20 @@
+# v6.0.0 testing status
+
+Automated suite: **102 passed, 1 skipped** in the Linux build environment (Python 3.13). The skip covers Windows/Qt integration because PySide6 is unavailable in that environment. The compiled wheel was built successfully.
+
+To verify on your Windows machine with Analysis Engines, run:
+
+```bat
+python tools\check_v600_qt_windows.py
+python -m pytest -q
+```
+
+Then manually test File → Save/Open session and General Plot → Error bars / bands… using imported Agilent MS and at least one original multi-column dataset.
+
+Historical validation notes follow below.
+
+---
+
 # v0.4.2 validation
 
 ## Automated regression suite

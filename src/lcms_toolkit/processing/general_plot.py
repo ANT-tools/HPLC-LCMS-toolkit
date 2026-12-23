@@ -29,11 +29,28 @@ class GeneralTrace:
     marker_edge_width: float | None = None
     trace_mode: str | None = None
 
+    # Optional asymmetric uncertainties in native coordinate units.
+    y_error_low: np.ndarray | None = None
+    y_error_high: np.ndarray | None = None
+    x_error_low: np.ndarray | None = None
+    x_error_high: np.ndarray | None = None
+    error_display: str = "None"  # None / Bars / Band
+    error_origin: str = ""
+
     def __post_init__(self):
         self.x = np.asarray(self.x, dtype=float)
         self.y = np.asarray(self.y, dtype=float)
         if self.x.ndim != 1 or self.y.ndim != 1 or self.x.size != self.y.size:
             raise ValueError("General trace x/y must be equal-length 1-D arrays")
+        for attr in ("y_error_low","y_error_high","x_error_low","x_error_high"):
+            arr=getattr(self,attr)
+            if arr is not None:
+                arr=np.asarray(arr,dtype=float)
+                if arr.shape!=self.y.shape or np.any(np.isfinite(arr)&(arr<0)) or np.any(np.isinf(arr)):
+                    raise ValueError(f"Invalid trace uncertainty {attr}")
+                setattr(self,attr,arr)
+        if self.error_display not in {"None","Bars","Band"}:
+            raise ValueError("Unrecognized uncertainty display")
 
 
 def normalize_trace(y: np.ndarray, mode: str, *, x: np.ndarray | None = None) -> np.ndarray:
@@ -82,7 +99,10 @@ def subtract_trace(sample: GeneralTrace, reference: GeneralTrace, *, name: str |
     return GeneralTrace(
         name=name or f"{sample.name} − {reference.name}", x=sample.x.copy(), y=y,
         x_label=sample.x_label, y_label=sample.y_label, source=sample.source, derived=True,
-        processing=list(sample.processing)+[f"Subtract reference: {reference.name}"],
+        processing=list(sample.processing)+[f"Subtract reference: {reference.name}"]+
+                   (["Uncertainty not propagated: reference subtraction creates correlated/interpolated noise"]
+                    if any(getattr(t,"y_error_low") is not None or getattr(t,"x_error_low") is not None
+                           for t in (sample,reference)) else []),
         color=sample.color, line_width=sample.line_width, line_style=sample.line_style, opacity=sample.opacity,
         auto_color=sample.auto_color, marker_shape=sample.marker_shape,
         marker_size=sample.marker_size, marker_filled=sample.marker_filled,
@@ -156,7 +176,10 @@ def smooth_trace(trace: GeneralTrace, method: str, window: int = 9, polyorder: i
     return GeneralTrace(
         name=f"{trace.name} [{method}]", x=trace.x.copy(), y=ys, x_label=trace.x_label,
         y_label=trace.y_label, source=trace.source, derived=True,
-        processing=list(trace.processing)+[desc], color=trace.color, line_width=trace.line_width,
+        processing=list(trace.processing)+[desc]+
+                   (["Uncertainty not propagated through smoothing; original error bars retained on source trace"]
+                    if trace.y_error_low is not None or trace.x_error_low is not None else []),
+        color=trace.color, line_width=trace.line_width,
         line_style=trace.line_style, opacity=trace.opacity, auto_color=trace.auto_color,
         marker_shape=trace.marker_shape, marker_size=trace.marker_size,
         marker_filled=trace.marker_filled, marker_edge_color=trace.marker_edge_color,

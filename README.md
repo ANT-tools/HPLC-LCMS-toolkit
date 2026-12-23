@@ -1,3 +1,13 @@
+# HPLC / LC–MS Toolkit v6.0.0
+
+**New:** Save/open complete analysis sessions (`.hplcms`); portable projects including original data; autosave/recovery; and General Plot error bars or shaded uncertainty bands from columns, fixed/percent uncertainty, or independent replicates (SD, SEM, t-based 95% CI and range).
+
+**Important:** v6.0 is a separate development update; it retains the working v0.5.7 Qt export behavior and OligoHunter calculations. It runs with your **existing Analysis Engines Conda environment**, without creating a new environment. Open `run_gui.py` in Spyder or use the helper BAT files after editing `toolkit_env.bat`. GUI validation on Windows is still required.
+
+Full instructions: [V600_SESSIONS_ERRORS_GUIDE.md](V600_SESSIONS_ERRORS_GUIDE.md).
+
+---
+
 # HPLC / LC-MS Toolkit v0.5.7
 
 Python desktop toolkit for Agilent HPLC/LC-MS/direct-inject data, OligoHunter, and standalone scientific plotting.
