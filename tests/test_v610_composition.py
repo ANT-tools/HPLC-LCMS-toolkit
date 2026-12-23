@@ -181,3 +181,23 @@ def test_molecular_fraction_mode_does_not_require_nonzero_count():
     result = build_composition(frame, cycle_column="Cycle", species_columns=["NonGlyA", "NonGlyB"],
                                residue_counts={"NonGlyA":0, "NonGlyB":0},basis=MODE_MOLECULAR)
     assert result.mean.loc[0, "NonGlyA"] == pytest.approx(50)
+
+
+def test_composition_only_loaded_table_roundtrips_without_trace(tmp_path):
+    from lcms_toolkit.io.tabular import TabularDataset
+    raw = pd.DataFrame({"Cycle":[0,1],"Gly":[100,50],"Gly2":[0,50]})
+    ds = TabularDataset(name="NMR fractions", source_path=tmp_path / "NMR.csv",
+                        frame=raw, delimiter=",", encoding="utf-8")
+    state = {"composition_state":{"dataset_name":"NMR fractions", "selected_species":["Gly","Gly2"]}}
+    location = save_project(tmp_path / "demo.hplcms", general_datasets=[ds],
+                            general_traces=[], ui_state=state)
+    loaded = load_project(location)
+    assert len(loaded.general_datasets)==1
+    pd.testing.assert_frame_equal(loaded.general_datasets[0].frame, raw)
+    assert loaded.ui_state["composition_state"]["dataset_name"]=="NMR fractions"
+
+
+def test_session_prompt_includes_dataset_only_workspaces():
+    root=Path(__file__).resolve().parents[1]
+    content=(root / "src/lcms_toolkit/gui/main_window.py").read_text(encoding="utf-8")
+    assert "self._session_dirty and (self.sequence is not None or self.general_traces or self.general_datasets)" in content

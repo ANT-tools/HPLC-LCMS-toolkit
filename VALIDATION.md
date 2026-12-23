@@ -1,6 +1,6 @@
 ## v6.1 — Composition analysis verification
 
-- 123 passed / 1 skipped on Python 3.13 Linux headless, using `PYTHONPATH=src python -m pytest -q`.
+- 125 passed / 1 skipped on Python 3.13 Linux headless, using `PYTHONPATH=src python -m pytest -q`.
 - v6.1 tests cover 100% normalization, residue weighting, DKP assumptions, independent-reaction sample SD, partial replicates, nonconsecutive/categorical cycles, area coordinates, unsafe/missing input handling, per-species exports, and session metadata.
 - Qt CompositionDialog compiled but not runtime-tested on Windows (PySide6 unavailable on the build host). Run `python tools/check_v610_qt_windows.py` inside your existing Analysis Engines Conda environment.
 - All demonstration datasets and plots are synthetic. Raw NMR/FID files are not decoded by this composition pipeline.

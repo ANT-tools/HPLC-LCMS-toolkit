@@ -1345,7 +1345,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.statusBar().showMessage("SciencePlots NOT LOADED: preview is fallback; activate environment and run python -m pip install SciencePlots",15000)
 
     def closeEvent(self,event):
-        if self._session_dirty and (self.sequence is not None or self.general_traces):
+        if self._session_dirty and (self.sequence is not None or self.general_traces or self.general_datasets):
             choice=QtWidgets.QMessageBox.question(self,"Unsaved analysis progress",
                 "Save your current analysis session before closing?",
                 QtWidgets.QMessageBox.StandardButton.Save | QtWidgets.QMessageBox.StandardButton.Discard | QtWidgets.QMessageBox.StandardButton.Cancel,
@@ -1458,7 +1458,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._loading:
             QtWidgets.QMessageBox.warning(self,"Busy","Complete the running import before opening a saved session.")
             return
-        if self._session_dirty and (self.general_traces or self.sequence):
+        if self._session_dirty and (self.general_traces or self.general_datasets or self.sequence):
             choice=QtWidgets.QMessageBox.question(self,"Unsaved progress",
                 "Discard unsaved changes and load another session?",
                 QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
