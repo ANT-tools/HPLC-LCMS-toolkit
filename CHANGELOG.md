@@ -203,3 +203,12 @@
 - Qt SVG retains screen-layout typography; export and current plot ranges
   are not modified, and the previous PDF/TIFF Matplotlib options remain.
 - No changes to the MS, LC/DAD, OligoHunter, or Raman numerical algorithms.
+
+## v6.0.0 — sessions and uncertainty
+
+- Saved `.hplcms` project archives with versioned JSON and numeric snapshots; optional embedded original datasets and portable raw data; automatic 5-minute checkpoints after an explicit save.
+- Restored MS scans, HPLC/DAD, General Plot tables/traces, labels, annotations, OligoHunter results and parameters, overlays, active view, plot configuration and zoom.
+- Added General Plot fixed/percentage/column-derived XY uncertainties and replicate mean ± SD/SEM/t-95%CI/range; Qt error bars/bands and matching Matplotlib publication figures.
+- Uncertainty is separate from original data; normalized plot views scale uncertainty, additive offsets do not.
+- Existing Conda environment startup scripts no longer create a toolkit-specific environment.
+- Kept all existing v0.5.7 Qt/600-DPI export behavior and scientific calculations.

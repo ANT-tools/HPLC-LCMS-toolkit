@@ -1,10 +1,3 @@
 @echo off
-setlocal
-cd /d "%~dp0"
-if not exist .venv\Scripts\python.exe (
-  echo Virtual environment not found. Run setup_windows.bat first.
-  pause
-  exit /b 1
-)
-call .venv\Scripts\activate.bat
-python run_gui.py
+REM v6.0 compatibility shortcut: launch from the EXISTING Conda environment.
+call "%~dp02_START_TOOLKIT.bat"

@@ -15,6 +15,8 @@ from lcms_toolkit.io.tabular import load_tabular_files
 from lcms_toolkit.processing.aggregate import aggregate_channel, AggregatedSpectrum, clear_aggregation_cache
 from lcms_toolkit.processing.display import minmax_decimate
 from lcms_toolkit.processing.general_plot import GeneralTrace, normalize_trace, subtract_trace, smooth_trace
+from lcms_toolkit.processing.uncertainty import (with_errors, constant_errors, from_replicates,
+    present_errors, draw_mpl_errors)
 from lcms_toolkit.processing.baseline import correct_baseline
 from lcms_toolkit.analysis.oligohunter import (
     run_oligohunter,
@@ -48,6 +50,7 @@ from lcms_toolkit.plotting.overlay import overlay_display_traces
 from lcms_toolkit.analysis.annotations import nearest_peak, annotation_label, strongest_local_peaks
 from lcms_toolkit.core.models import DefinedPeak, PeakAnnotation, DefinedChromatogramPeak, ChromatogramAnnotation, OverlayTrace
 from lcms_toolkit.diagnostics import system_diagnostics
+from lcms_toolkit.session.project import save_project, load_project, EXTENSION
 
 def _set_graphics_widget_background(widget, color):
     """Set a GraphicsLayoutWidget/GraphicsView background across pyqtgraph versions."""
@@ -253,7 +256,7 @@ class ChemDrawSelectionDialog(QtWidgets.QDialog):
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("HPLC / LC-MS Toolkit v0.5.7")
+        self.setWindowTitle("HPLC / LC-MS Toolkit v6.0.0")
         self.resize(1500, 900)
 
         self.sequence = None
@@ -307,6 +310,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self._general_plots: list[object] = []
         self._general_plot_meta: list[GeneralTrace] = []
         self._general_plot_signature = None
+        self._session_path = None
+        self._session_dirty = False
+        self._session_restoring = False
+        self._session_temporary = None
+        self._autosave_timer = QtCore.QTimer(self)
+        self._autosave_timer.setInterval(5 * 60 * 1000)
+        self._autosave_timer.timeout.connect(self._autosave_session)
+        self._autosave_timer.start()
         self._general_colors = ["#4C78A8", "#F58518", "#54A24B", "#E45756", "#72B7B2", "#B279A2", "#FF9DA6", "#9D755D"]
 
         self._build_ui()
@@ -388,8 +399,8 @@ class MainWindow(QtWidgets.QMainWindow):
         gf.addRow("Dataset", self.general_dataset_combo); gf.addRow("X column", self.general_x_combo); gf.addRow("Display", self.general_display_combo); gf.addRow("Display normalization", self.general_normalize_combo); gf.addRow("Stack offset", self.general_global_offset)
         gv.addLayout(gf)
         gv.addWidget(QtWidgets.QLabel("Y columns")); self.general_y_list=QtWidgets.QListWidget(); self.general_y_list.setMinimumHeight(85); gv.addWidget(self.general_y_list)
-        gbuttons=QtWidgets.QHBoxLayout(); self.general_add_y_btn=QtWidgets.QPushButton("Add checked Y"); self.general_edit_trace_btn=QtWidgets.QPushButton("Edit trace…"); self.general_remove_trace_btn=QtWidgets.QPushButton("Remove selected"); self.general_clear_btn=QtWidgets.QPushButton("Clear workspace")
-        gbuttons.addWidget(self.general_add_y_btn);gbuttons.addWidget(self.general_edit_trace_btn);gbuttons.addWidget(self.general_remove_trace_btn);gbuttons.addWidget(self.general_clear_btn);gv.addLayout(gbuttons)
+        gbuttons=QtWidgets.QHBoxLayout(); self.general_add_y_btn=QtWidgets.QPushButton("Add checked Y"); self.general_edit_trace_btn=QtWidgets.QPushButton("Edit trace…"); self.general_error_btn=QtWidgets.QPushButton("Error bars / bands…"); self.general_remove_trace_btn=QtWidgets.QPushButton("Remove selected"); self.general_clear_btn=QtWidgets.QPushButton("Clear workspace")
+        gbuttons.addWidget(self.general_add_y_btn);gbuttons.addWidget(self.general_edit_trace_btn);gbuttons.addWidget(self.general_error_btn);gbuttons.addWidget(self.general_remove_trace_btn);gbuttons.addWidget(self.general_clear_btn);gv.addLayout(gbuttons)
         gv.addWidget(QtWidgets.QLabel("Plot traces / derived traces")); self.general_trace_list=QtWidgets.QListWidget(); self.general_trace_list.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection); self.general_trace_list.setMinimumHeight(95); gv.addWidget(self.general_trace_list)
         gp=QtWidgets.QGroupBox("Non-destructive processing"); gpf=QtWidgets.QFormLayout(gp)
         self.general_reference_combo=QtWidgets.QComboBox(); self.general_subtract_btn=QtWidgets.QPushButton("Subtract reference from selected")
@@ -609,7 +620,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.general_dataset_combo.currentIndexChanged.connect(self._general_dataset_changed); self.general_x_combo.currentIndexChanged.connect(self._general_columns_changed)
         self.general_add_y_btn.clicked.connect(self._general_add_checked_y); self.general_trace_list.itemChanged.connect(self._general_trace_item_changed)
         self.general_display_combo.currentIndexChanged.connect(self._draw_general); self.general_normalize_combo.currentIndexChanged.connect(self._draw_general); self.general_global_offset.valueChanged.connect(self._draw_general)
-        self.general_subtract_btn.clicked.connect(self._general_subtract); self.general_smooth_btn.clicked.connect(self._general_smooth); self.general_baseline_button.clicked.connect(self._general_correct_baseline); self.general_baseline_export_btn.clicked.connect(self._general_export_trace_csv); self.general_remove_trace_btn.clicked.connect(self._general_remove_selected); self.general_edit_trace_btn.clicked.connect(self._general_edit_selected_trace); self.general_clear_btn.clicked.connect(self._general_clear_workspace)
+        self.general_subtract_btn.clicked.connect(self._general_subtract); self.general_smooth_btn.clicked.connect(self._general_smooth); self.general_baseline_button.clicked.connect(self._general_correct_baseline); self.general_baseline_export_btn.clicked.connect(self._general_export_trace_csv); self.general_remove_trace_btn.clicked.connect(self._general_remove_selected); self.general_edit_trace_btn.clicked.connect(self._general_edit_selected_trace); self.general_error_btn.clicked.connect(self._general_configure_errors); self.general_clear_btn.clicked.connect(self._general_clear_workspace)
         self.injection_list.currentRowChanged.connect(self._select_injection); self.signal_view_combo.currentIndexChanged.connect(self._switch_signal_view); self.polarity_combo.currentTextChanged.connect(self._refresh_spectrum); self.aggregate_combo.currentTextChanged.connect(self._refresh_spectrum)
         self.hplc_detector_combo.currentIndexChanged.connect(self._select_hplc_dataset); self.hplc_channel_combo.currentIndexChanged.connect(self._refresh_chromatogram)
         self.hplc_trace_list.itemChanged.connect(self._refresh_hplc_visibility); self.hplc_display_combo.currentIndexChanged.connect(self._refresh_hplc_visibility)
@@ -629,6 +640,42 @@ class MainWindow(QtWidgets.QMainWindow):
         self.chrom_define_peak_btn.clicked.connect(self._define_chrom_peak_by_dialog); self.chrom_annotate_defined_btn.clicked.connect(self._annotate_selected_chrom_peaks); self.chrom_remove_defined_btn.clicked.connect(self._remove_selected_chrom_peaks); self.chrom_clear_defined_btn.clicked.connect(self._clear_chrom_defined_peaks); self.chrom_defined_table.itemChanged.connect(self._chrom_defined_item_changed)
         self.chrom_add_annotation_btn.clicked.connect(self._add_chrom_annotation_by_dialog); self.chrom_edit_annotation_btn.clicked.connect(self._edit_selected_chrom_annotation); self.chrom_remove_annotation_btn.clicked.connect(self._remove_selected_chrom_annotations); self.chrom_clear_annotations_btn.clicked.connect(self._clear_chrom_annotations); self.chrom_annotation_table.itemChanged.connect(self._chrom_annotation_item_changed); self.chrom_annotation_table.cellDoubleClicked.connect(self._chrom_annotation_cell_double_clicked)
         self.plot.scene().sigMouseClicked.connect(self._plot_mouse_clicked)
+
+        file_menu = self.menuBar().insertMenu(self.menuBar().actions()[0], "File") if self.menuBar().actions() else self.menuBar().addMenu("File")
+        open_session_action = file_menu.addAction("Open analysis session…")
+        save_session_action = file_menu.addAction("Save session")
+        save_as_session_action = file_menu.addAction("Save session as…")
+        save_portable_action = file_menu.addAction("Save portable session with original files…")
+        save_session_action.setShortcut(QtGui.QKeySequence.StandardKey.Save)
+        open_session_action.setShortcut(QtGui.QKeySequence.StandardKey.Open)
+        save_session_action.triggered.connect(self._save_session)
+        save_as_session_action.triggered.connect(lambda:self._save_session_as(portable=False))
+        save_portable_action.triggered.connect(lambda:self._save_session_as(portable=True))
+        open_session_action.triggered.connect(self._open_session)
+        # Track meaningful user edits for autosave and the unsaved marker. The
+        # save routine records the *whole* workspace, not just these controls.
+        for signal in (self.general_trace_list.itemChanged, self.general_display_combo.currentIndexChanged,
+                       self.general_normalize_combo.currentIndexChanged, self.general_global_offset.valueChanged,
+                       self.overlay_table.itemChanged, self.annotation_table.itemChanged,
+                       self.chrom_annotation_table.itemChanged, self.results_table.itemChanged):
+            signal.connect(self._mark_session_dirty)
+        for widget in (self.general_error_btn,self.general_add_y_btn,self.general_subtract_btn,
+                       self.general_smooth_btn,self.general_baseline_button,self.general_remove_trace_btn,
+                       self.general_edit_trace_btn,self.run_oligo_btn,self.add_annotation_btn,
+                       self.define_peak_btn,self.chrom_add_annotation_btn,self.chrom_define_peak_btn,
+                       self.add_overlay_btn,self.overlay_clear_btn,self.clear_defined_btn,
+                       self.clear_annotations_btn,self.chrom_clear_annotations_btn):
+            widget.clicked.connect(self._mark_session_dirty)
+
+        for signal in (self.polarity_combo.currentTextChanged,self.aggregate_combo.currentTextChanged,
+                       self.nmin_spin.valueChanged,self.nmax_spin.valueChanged,
+                       self.tolerance_spin.valueChanged,self.tolerance_unit_combo.currentTextChanged,
+                       self.isotope_check.toggled,self.auto_peak_labels_check.toggled,
+                       self.auto_peak_count_spin.valueChanged,self.auto_peak_threshold_spin.valueChanged,
+                       self.hplc_display_combo.currentIndexChanged,self.general_dataset_combo.currentIndexChanged,
+                       self.overlay_toggle_btn.toggled,self.signal_view_combo.currentIndexChanged):
+            signal.connect(self._mark_session_dirty)
+        self.plot_settings_btn.clicked.connect(self._mark_session_dirty)
 
         help_menu = self.menuBar().addMenu("Help")
         self.diagnostics_action = help_menu.addAction("System diagnostics…")
@@ -790,6 +837,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tabs.setCurrentWidget(self.metadata_text)
         if added:self.statusBar().showMessage(f"Added {len(added)} table(s); workspace now contains {len(self.general_datasets)} dataset(s) and {len(self.general_traces)} trace(s)")
         else:self.statusBar().showMessage("Those table(s) are already loaded in the General Plot workspace")
+        if added:self._mark_session_dirty()
 
     def _general_add_trace(self,ds,xcol,ycol,*,draw=True):
         x=pd.to_numeric(ds.frame[xcol],errors="coerce").to_numpy(float);y=pd.to_numeric(ds.frame[ycol],errors="coerce").to_numpy(float);mask=np.isfinite(x)
@@ -858,7 +906,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _refresh_general_trace_list(self):
         self.general_trace_list.blockSignals(True);self.general_trace_list.clear()
         for n,tr in enumerate(self.general_traces):
-            item=QtWidgets.QListWidgetItem(("[derived] " if tr.derived else "")+tr.name);item.setFlags(item.flags()|QtCore.Qt.ItemFlag.ItemIsUserCheckable);item.setCheckState(QtCore.Qt.CheckState.Checked if tr.visible else QtCore.Qt.CheckState.Unchecked);item.setData(QtCore.Qt.ItemDataRole.UserRole,n);item.setForeground(QtGui.QColor(tr.color));self.general_trace_list.addItem(item)
+            item=QtWidgets.QListWidgetItem(("[derived] " if tr.derived else "")+tr.name+("  [± " + tr.error_origin.split(" (")[0] + "]" if tr.error_display!="None" else ""));item.setFlags(item.flags()|QtCore.Qt.ItemFlag.ItemIsUserCheckable);item.setCheckState(QtCore.Qt.CheckState.Checked if tr.visible else QtCore.Qt.CheckState.Unchecked);item.setData(QtCore.Qt.ItemDataRole.UserRole,n);item.setForeground(QtGui.QColor(tr.color));self.general_trace_list.addItem(item)
         self.general_trace_list.blockSignals(False);self.general_reference_combo.blockSignals(True);self.general_reference_combo.clear()
         for n,tr in enumerate(self.general_traces):self.general_reference_combo.addItem(tr.name,n)
         self.general_reference_combo.blockSignals(False)
@@ -925,10 +973,13 @@ class MainWindow(QtWidgets.QMainWindow):
         if not path:return
         try:
             import json
-            pd.DataFrame({tr.x_label or "X":tr.x,tr.y_label or "Y":tr.y}).to_csv(path,index=False)
+            values={tr.x_label or "X":tr.x,tr.y_label or "Y":tr.y}
+            for attr in ("y_error_low","y_error_high","x_error_low","x_error_high"):
+                if getattr(tr,attr) is not None:values[attr]=getattr(tr,attr)
+            pd.DataFrame(values).to_csv(path,index=False)
             metadata={"trace":tr.name,"source":tr.source,"x_label":tr.x_label,
                       "y_label":tr.y_label,"derived":tr.derived,
-                      "processing":list(tr.processing),"points":len(tr.x)}
+                      "processing":list(tr.processing),"points":len(tr.x),"error_display":tr.error_display,"error_origin":tr.error_origin}
             Path(path).with_suffix('.metadata.json').write_text(
                 json.dumps(metadata,indent=2,ensure_ascii=False),encoding='utf-8')
             self.statusBar().showMessage(f"Exported {len(tr.x)} numeric points and processing metadata to {path}")
@@ -1008,6 +1059,78 @@ class MainWindow(QtWidgets.QMainWindow):
             tr.marker_edge_color = edge_choice["v"] if override.isChecked() else None
             tr.marker_edge_width = edge_width.value() if override.isChecked() else None
             self._refresh_general_trace_list(); self._draw_general(reset_view=False)
+
+    def _general_configure_errors(self):
+        """Assign actual uncertainty columns, assumed bounds, or replicate estimates."""
+        selected=self._selected_general_indices()
+        if not selected:
+            QtWidgets.QMessageBox.information(self,"Select traces","Select one trace for error columns / fixed errors, or multiple independent replicate traces.")
+            return
+        tr=self.general_traces[selected[0]]
+        dataset=next((d for d in self.general_datasets if str(d.source_path)==tr.source),None)
+        dlg=QtWidgets.QDialog(self);dlg.setWindowTitle("Configure uncertainty for selected trace(s)")
+        dlg.resize(430,380); form=QtWidgets.QFormLayout(dlg)
+        method=QtWidgets.QComboBox();method.addItems(["Y column(s)","Fixed absolute", "Percentage of |Y|", "Replicate statistics", "Remove error bars"])
+        visual=QtWidgets.QComboBox();visual.addItems(["Bars","Band"])
+        if tr.error_display in {"Bars","Band"}:visual.setCurrentText(tr.error_display)
+        err_val=QtWidgets.QDoubleSpinBox();err_val.setRange(0,1e12);err_val.setDecimals(5);err_val.setValue(5);err_val.setSuffix(" units or %")
+        stats=QtWidgets.QComboBox();stats.addItems(["SD","SEM","95% CI","Range"])
+        columns=dataset.numeric_columns if dataset is not None else []
+        low=QtWidgets.QComboBox();low.addItems(["— select —"]+columns)
+        high=QtWidgets.QComboBox();high.addItems(["Same as lower"]+columns)
+        xlow=QtWidgets.QComboBox();xlow.addItems(["No X error"]+columns)
+        xhigh=QtWidgets.QComboBox();xhigh.addItems(["Same as X lower"]+columns)
+        note=QtWidgets.QLabel("Replicates must be independent measurements at matching X values, not successive reaction timepoints.")
+        note.setWordWrap(True)
+        form.addRow("Source",method);form.addRow("Plot as",visual)
+        form.addRow("Fixed or percent value",err_val)
+        form.addRow("Y error (lower / ±)",low);form.addRow("Y upper error",high)
+        form.addRow("X error (lower / ±)",xlow);form.addRow("X upper error",xhigh)
+        form.addRow("Replicate statistic",stats);form.addRow(note)
+        def update(*_args):
+            label=method.currentText()
+            for widget in (low,high,xlow,xhigh):widget.setEnabled(label=="Y column(s)" and dataset is not None)
+            err_val.setEnabled(label in {"Fixed absolute","Percentage of |Y|"})
+            stats.setEnabled(label=="Replicate statistics")
+            visual.setEnabled(label!="Remove error bars")
+        method.currentTextChanged.connect(update);update()
+        buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dlg.accept);buttons.rejected.connect(dlg.reject);form.addRow(buttons)
+        if dlg.exec()!=QtWidgets.QDialog.DialogCode.Accepted:return
+        kind=method.currentText()
+        try:
+            if kind=="Replicate statistics":
+                if len(selected)<2:raise ValueError("Select at least two independent replicate traces before computing uncertainty")
+                output=from_replicates([self.general_traces[i] for i in selected],statistic=stats.currentText(),display=visual.currentText())
+                output.color=self._general_next_color();self.general_traces.append(output)
+            elif kind=="Remove error bars":
+                from dataclasses import replace
+                self.general_traces[selected[0]]=replace(tr,y_error_low=None,y_error_high=None,x_error_low=None,x_error_high=None,error_display="None",error_origin="")
+            elif kind in {"Fixed absolute","Percentage of |Y|"}:
+                self.general_traces[selected[0]]=constant_errors(tr,err_val.value(),kind="Percent" if kind.startswith("Percentage") else "Absolute",display=visual.currentText())
+            else:
+                if dataset is None:raise ValueError("Original table is not loaded. Use fixed error or choose replicate traces.")
+                frame=dataset.frame
+                if tr.x_label not in frame.columns:raise ValueError("Cannot align uncertainty columns to the trace's original X column")
+                x0=pd.to_numeric(frame[tr.x_label],errors="coerce").to_numpy(float)
+                mask=np.isfinite(x0)
+                if not np.array_equal(x0[mask],tr.x,equal_nan=True):
+                    raise ValueError("Trace X coordinates differ from the table. Supply a matching table or use fixed/replicate uncertainty.")
+                def getval(combo,empty):
+                    if combo.currentIndex()==0:return None
+                    if combo.currentText() not in frame:raise ValueError("Invalid error column")
+                    return pd.to_numeric(frame[combo.currentText()],errors="coerce").to_numpy(float)[mask]
+                ylo=getval(low,"— select —")
+                yhi=getval(high,"Same as lower") if high.currentIndex()>0 else ylo
+                xlo=getval(xlow,"No X error")
+                xhi=getval(xhigh,"Same as X lower") if xhigh.currentIndex()>0 else xlo
+                if ylo is None and xlo is None:raise ValueError("Choose at least one numerical uncertainty column")
+                columns_info=f"Y={low.currentText()},upper={high.currentText()},X={xlow.currentText()},upper={xhigh.currentText()}"
+                self.general_traces[selected[0]]=with_errors(tr,y_low=ylo,y_high=yhi,x_low=xlo,x_high=xhi,
+                          display=visual.currentText() if ylo is not None else "Bars",origin=f"Measured error columns ({columns_info})")
+            self._refresh_general_trace_list();self._draw_general(reset_view=False)
+            self.statusBar().showMessage("Uncertainty updated. Raw measurements and original traces were not modified.",12000)
+        except Exception as exc:self._show_error(exc)
 
     def _prepared_general_traces(self):
         visible=[tr for tr in self.general_traces if tr.visible];mode=self.general_normalize_combo.currentText();gap=self.general_global_offset.value();out=[]
@@ -1099,7 +1222,39 @@ class MainWindow(QtWidgets.QMainWindow):
             name=tr.name,
         )
         item.setOpacity(tr.opacity)
+        if tr.error_display != "None":
+            try:
+                self._general_draw_errors(plot, x, y, tr, color)
+            except Exception as exc:
+                self.statusBar().showMessage(f"Uncertainty rendering skipped: {exc}",10000)
         return item
+
+    def _general_draw_errors(self, plot, x, y, tr, color):
+        err=present_errors(tr,self.general_normalize_combo.currentText())
+        if err['x_low'] is None and err['y_low'] is None:return
+        # Keep the Qt viewport responsive on dense spectra; publication export
+        # and all underlying arrays retain every point.
+        stride=max(1,int(np.ceil(len(x)/3500)))
+        select=np.arange(0,len(x),stride)
+        select=select[np.isfinite(x[select])&np.isfinite(y[select])]
+        for key in ('x_low','x_high','y_low','y_high'):
+            if err[key] is not None:select=select[np.isfinite(err[key][select])]
+        if not len(select):return
+        xs=x[select];ys=y[select]
+        if tr.error_display=="Band" and err['y_low'] is not None:
+            lower=pg.PlotCurveItem(xs,ys-err['y_low'][select],pen=None)
+            upper=pg.PlotCurveItem(xs,ys+err['y_high'][select],pen=None)
+            plot.addItem(lower);plot.addItem(upper)
+            fill=pg.FillBetweenItem(lower,upper,brush=pg.mkBrush(QtGui.QColor(color)))
+            fill.setOpacity(.18);fill.setZValue(-10);plot.addItem(fill)
+        top=err['y_high'][select] if err['y_high'] is not None and tr.error_display!='Band' else None
+        bottom=err['y_low'][select] if err['y_low'] is not None and tr.error_display!='Band' else None
+        left=err['x_low'][select] if err['x_low'] is not None else None
+        right=err['x_high'][select] if err['x_high'] is not None else None
+        if any(v is not None for v in (top,bottom,left,right)):
+            kw={k:v for k,v in dict(top=top,bottom=bottom,left=left,right=right).items() if v is not None}
+            bars=pg.ErrorBarItem(x=xs,y=ys,beam=0.0,pen=pg.mkPen(color,width=1),**kw)
+            bars.setOpacity(.75);bars.setZValue(-1);plot.addItem(bars)
 
     def _general_apply_limits(self, plot, reset_view):
         ps=self.plot_settings
@@ -1169,8 +1324,247 @@ class MainWindow(QtWidgets.QMainWindow):
             self.statusBar().showMessage("SciencePlots NOT LOADED: preview is fallback; activate environment and run python -m pip install SciencePlots",15000)
 
     def closeEvent(self,event):
+        if self._session_dirty and (self.sequence is not None or self.general_traces):
+            choice=QtWidgets.QMessageBox.question(self,"Unsaved analysis progress",
+                "Save your current analysis session before closing?",
+                QtWidgets.QMessageBox.StandardButton.Save | QtWidgets.QMessageBox.StandardButton.Discard | QtWidgets.QMessageBox.StandardButton.Cancel,
+                QtWidgets.QMessageBox.StandardButton.Save)
+            if choice==QtWidgets.QMessageBox.StandardButton.Cancel:
+                event.ignore();return
+            if choice==QtWidgets.QMessageBox.StandardButton.Save and not self._save_session():
+                event.ignore();return
         if self.sequence: cleanup_sequence(self.sequence)
+        if self._session_temporary:self._session_temporary.cleanup();self._session_temporary=None
         super().closeEvent(event)
+
+    def _mark_session_dirty(self, *_args):
+        if self._session_restoring:return
+        self._session_dirty = True
+        self._session_update_title()
+
+    def _session_update_title(self):
+        suffix=f" — {self._session_path.name}" if self._session_path else " — unsaved session"
+        self.setWindowTitle("HPLC / LC-MS Toolkit v6.0.0"+suffix+(" *" if self._session_dirty else ""))
+
+    def _session_ui_state(self):
+        ranges = None
+        try:ranges=self.view_box.viewRange()
+        except Exception:pass
+        general_ranges=[]
+        for plot in self._general_plots:
+            try:general_ranges.append(plot.getViewBox().viewRange())
+            except Exception:pass
+        return dict(data_mode=self.data_mode,selected_injection=self.injection_list.currentRow(),
+             signal_view=self.signal_view_combo.currentData(),polarity=self.polarity_combo.currentText(),
+             aggregate=self.aggregate_combo.currentText(),full_run=self.full_run_check.isChecked(),
+             start=self.time_start_spin.value(),end=self.time_end_spin.value(),
+             rt_region=self._rt_region,plot_range=ranges,general_ranges=general_ranges,
+             general_dataset=self.general_dataset_combo.currentIndex(),
+             general_display=self.general_display_combo.currentText(),
+             general_normalize=self.general_normalize_combo.currentText(),
+             general_offset=self.general_global_offset.value(),
+             hplc_detector=self.hplc_detector_combo.currentData(),
+             hplc_display=self.hplc_display_combo.currentText(),
+             overlay_active=self.overlay_active,
+             overlay_norm=self.overlay_norm_combo.currentText(),
+             overlay_offset=self.overlay_offset_spin.value(),
+             visible_result_columns=sorted(self._visible_result_columns),
+             active_tab=self.tabs.currentIndex(),
+             input_mode=self.input_mode_combo.currentText(),
+             oligo_sequence=self.sequence_edit.text(),
+             manual_name=self.manual_name.text(),manual_mass=self.mass_spin.value(),
+             auto_peaks=self.auto_peak_labels_check.isChecked(),
+             auto_peak_count=self.auto_peak_count_spin.value(),
+             auto_peak_minimum=self.auto_peak_threshold_spin.value(),
+             oligo_n_min=self.nmin_spin.value(),oligo_n_max=self.nmax_spin.value(),
+             oligo_charge=self.charge_spin.value(),oligo_tolerance=self.tolerance_spin.value(),
+             oligo_tolerance_unit=self.tolerance_unit_combo.currentText(),
+             oligo_isotope=self.isotope_check.isChecked(),oligo_max_isotope=self.isotope_max_spin.value(),
+             formula_text=self.formula_edit.text(),aa_selection=self.aa_combo.currentText(),
+             mixed_aa_codes=[self.mix_list.item(i).data(QtCore.Qt.ItemDataRole.UserRole)
+                              for i in range(self.mix_list.count()) if self.mix_list.item(i).checkState()==QtCore.Qt.CheckState.Checked])
+
+    def _write_session(self, path, *, portable=False, autosave=False):
+        if self._loading:
+            if not autosave:QtWidgets.QMessageBox.warning(self,"Loading in progress","Finish importing data before saving a session.")
+            return False
+        try:
+            written=save_project(path, general_traces=self.general_traces,
+                general_datasets=self.general_datasets,sequence=self.sequence,
+                overlay_traces=self.overlay_traces,annotations=self.annotations,
+                chrom_annotations=self.chrom_annotations,defined_peaks=self.defined_peaks,
+                chrom_defined_peaks=self.chrom_defined_peaks,
+                plot_settings=self.plot_settings,ui_state=self._session_ui_state(),
+                results_df=self._results_df,molecule=self.current_molecule,oligo_result=self.oligo_result,
+                chemdraw_molecule=self.chemdraw_molecule,include_originals=portable)
+            if not autosave:
+                self._session_path=written;self._session_dirty=False;self._session_update_title()
+                self.statusBar().showMessage(f"Saved analysis session: {written}",12000)
+            return True
+        except Exception as exc:
+            if not autosave:self._show_error(exc)
+            else:self.statusBar().showMessage(f"Session autosave failed: {exc}",12000)
+            return False
+
+    def _save_session(self,*_args):
+        if self._session_path:return self._write_session(self._session_path)
+        return self._save_session_as(portable=False)
+
+    def _save_session_as(self,*,portable=False):
+        if not (self.sequence or self.general_traces or self.general_datasets):
+            QtWidgets.QMessageBox.information(self,"Empty session","Load and analyze data before saving a session.")
+            return False
+        previous=str(self._session_path) if self._session_path else str(Path.home()/"Analysis_Session.hplcms")
+        title="Save portable analysis session (includes raw files)" if portable else "Save analysis session"
+        path,_=QtWidgets.QFileDialog.getSaveFileName(self,title,previous,"HPLC/LC-MS sessions (*.hplcms)")
+        return self._write_session(path,portable=portable) if path else False
+
+    def _autosave_session(self):
+        # Avoid large embedded-original copies in periodic checkpoints. The
+        # linked snapshot still preserves all currently loaded arrays.
+        if self._session_path is not None and self._session_dirty and not self._loading:
+            dest=self._session_path.with_name(self._session_path.stem+".autosave.hplcms")
+            self._write_session(dest,autosave=True)
+
+    def _open_session(self):
+        if self._loading:
+            QtWidgets.QMessageBox.warning(self,"Busy","Complete the running import before opening a saved session.")
+            return
+        if self._session_dirty and (self.general_traces or self.sequence):
+            choice=QtWidgets.QMessageBox.question(self,"Unsaved progress",
+                "Discard unsaved changes and load another session?",
+                QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
+                QtWidgets.QMessageBox.StandardButton.No)
+            if choice!=QtWidgets.QMessageBox.StandardButton.Yes:return
+        path,_=QtWidgets.QFileDialog.getOpenFileName(self,"Open analysis session",str(self._session_path or Path.home()),"HPLC/LC-MS sessions (*.hplcms)")
+        if not path:return
+        source=Path(path);recovery=source.with_name(source.stem+".autosave.hplcms")
+        selected=source
+        if recovery.exists() and recovery.stat().st_mtime>source.stat().st_mtime:
+            answer=QtWidgets.QMessageBox.question(self,"Recover newer autosave",
+                "A newer autosave checkpoint exists. Open the recovery copy?",
+                QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
+                QtWidgets.QMessageBox.StandardButton.Yes)
+            if answer==QtWidgets.QMessageBox.StandardButton.Yes:selected=recovery
+        try:
+            project=load_project(selected)
+            self._restore_session(project)
+            self._session_path=source
+            self._session_dirty=(selected!=source)
+            self._session_update_title()
+            self.statusBar().showMessage(f"Loaded saved analysis: {selected}",15000)
+            if project.warnings:
+                QtWidgets.QMessageBox.warning(self,"Session source warnings","\n".join(project.warnings[:8]))
+        except Exception as exc:
+            if 'project' in locals() and project.extraction_directory is not self._session_temporary:
+                project.cleanup()
+            self._show_error(exc)
+
+    def _restore_session(self, project):
+        """Rebind widget state to restored numerical data without reimporting."""
+        self._session_restoring=True
+        old_temp=self._session_temporary
+        try:
+            self.general_datasets=[];self.general_traces=[]
+            self.overlay_traces=[];self.annotations=[];self.chrom_annotations=[]
+            self.defined_peaks=[];self.chrom_defined_peaks=[]
+            self._results_df=pd.DataFrame();self._visible_result_columns=set()
+            if project.sequence is not None:
+                self._populate_loaded_sequence(project.sequence,"session","Restored MS/HPLC session")
+            elif project.general_datasets:
+                self._populate_general_tables(project.general_datasets)
+            else:
+                if self.sequence:cleanup_sequence(self.sequence)
+                self.sequence=None;self.injection=None
+                self.data_mode="GENERAL"
+                self.ms_controls.setVisible(False);self.hplc_controls.setVisible(False);self.general_controls.setVisible(True)
+            self.plot_settings=project.plot_settings
+            self.general_traces=project.general_traces
+            self.general_datasets=project.general_datasets
+            self.overlay_traces=project.overlay_traces
+            self.annotations=project.annotations;self.chrom_annotations=project.chrom_annotations
+            self.defined_peaks=project.defined_peaks;self.chrom_defined_peaks=project.chrom_defined_peaks
+            self.current_molecule=project.molecule;self.chemdraw_molecule=project.chemdraw_molecule
+            self.oligo_result=project.oligo_result
+            self.export_results_btn.setEnabled(project.oligo_result is not None)
+            if self.current_molecule is not None:self._show_molecule_summary(self.current_molecule)
+            st=project.ui_state
+            self.general_display_combo.setCurrentText(st.get("general_display","Overlay selected traces"))
+            self.general_normalize_combo.setCurrentText(st.get("general_normalize","None"))
+            self.general_global_offset.setValue(float(st.get("general_offset",0)))
+            self.overlay_norm_combo.setCurrentText(st.get("overlay_norm","Raw"))
+            self.overlay_offset_spin.setValue(float(st.get("overlay_offset",0)))
+            self.auto_peak_labels_check.setChecked(bool(st.get("auto_peaks",True)))
+            self.auto_peak_count_spin.setValue(int(st.get("auto_peak_count",12)))
+            self.auto_peak_threshold_spin.setValue(float(st.get("auto_peak_minimum",2)))
+            self.input_mode_combo.setCurrentText(st.get("input_mode",self.input_mode_combo.currentText()))
+            self.sequence_edit.setText(st.get("oligo_sequence",""))
+            self.formula_edit.setText(st.get("formula_text",""))
+            if st.get("aa_selection"):self.aa_combo.setCurrentText(st["aa_selection"])
+            self.nmin_spin.setValue(int(st.get("oligo_n_min",2)))
+            self.nmax_spin.setValue(int(st.get("oligo_n_max",12)))
+            self.charge_spin.setValue(int(st.get("oligo_charge",1)))
+            self.tolerance_spin.setValue(float(st.get("oligo_tolerance",.3)))
+            self.tolerance_unit_combo.setCurrentText(st.get("oligo_tolerance_unit","Da"))
+            self.isotope_check.setChecked(bool(st.get("oligo_isotope",False)))
+            self.isotope_max_spin.setValue(int(st.get("oligo_max_isotope",4)))
+            self.manual_name.setText(st.get("manual_name",""))
+            self.mass_spin.setValue(float(st.get("manual_mass",self.mass_spin.value())))
+            checked=set(st.get("mixed_aa_codes",[]))
+            for i in range(self.mix_list.count()):
+                item=self.mix_list.item(i)
+                item.setCheckState(QtCore.Qt.CheckState.Checked if item.data(QtCore.Qt.ItemDataRole.UserRole) in checked else QtCore.Qt.CheckState.Unchecked)
+            # Combo changes above can recompute the active molecule. Reinstate
+            # the saved exact definition only after all source selectors settle.
+            self.current_molecule=project.molecule
+            if self.current_molecule is not None:self._show_molecule_summary(self.current_molecule)
+            if project.sequence is not None:
+                row=int(st.get("selected_injection",0))
+                if 0<=row<len(project.sequence.injections):self.injection_list.setCurrentRow(row)
+                self.aggregate_combo.setCurrentText(st.get("aggregate","mean"))
+                if st.get("polarity"):self.polarity_combo.setCurrentText(st["polarity"])
+                self.full_run_check.setChecked(bool(st.get("full_run",True)))
+                self.time_start_spin.setValue(float(st.get("start",self.time_start_spin.value())))
+                self.time_end_spin.setValue(float(st.get("end",self.time_end_spin.value())))
+                if st.get("signal_view")=="HPLC":
+                    idx=self.signal_view_combo.findData("HPLC")
+                    if idx>=0:self.signal_view_combo.setCurrentIndex(idx)
+                    self.hplc_display_combo.setCurrentText(st.get("hplc_display",self.hplc_display_combo.currentText()))
+                    idx=self.hplc_detector_combo.findData(st.get("hplc_detector"))
+                    if idx>=0:self.hplc_detector_combo.setCurrentIndex(idx)
+                self._rt_region=tuple(st["rt_region"]) if st.get("rt_region") else None
+                if self.data_mode=="HPLC":
+                    self._draw_chromatogram(reset_view=False)
+                elif self.data_mode=="MS" and self.spectrum is not None:
+                    self._draw_spectrum(reset_view=False)
+                self._refresh_annotation_table();self._refresh_chrom_annotation_table()
+                self._refresh_defined_peak_table();self._refresh_chrom_defined_table()
+            else:
+                if self.general_datasets:
+                    i=min(max(0,int(st.get("general_dataset",0))),len(self.general_datasets)-1)
+                    self.general_dataset_combo.setCurrentIndex(i)
+                self._refresh_general_trace_list()
+                self._draw_general(reset_view=True)
+            if not project.results_df.empty:
+                self._show_dataframe(project.results_df)
+                self._visible_result_columns=set(st.get("visible_result_columns",self._visible_result_columns))
+                self._apply_result_column_visibility()
+            self._refresh_overlay_table()
+            if st.get("overlay_active") and self.overlay_traces:
+                self.overlay_toggle_btn.setChecked(True)
+            else:
+                self.overlay_toggle_btn.setChecked(False)
+            plot_ranges=st.get("plot_range")
+            if plot_ranges and self.plot_stack.currentWidget() is self.plot:
+                self.view_box.setRange(xRange=plot_ranges[0],yRange=plot_ranges[1],padding=0.0,disableAutoRange=True)
+            for pl,ranges in zip(self._general_plots,st.get("general_ranges",[])):
+                pl.getViewBox().setRange(xRange=ranges[0],yRange=ranges[1],padding=0.0,disableAutoRange=True)
+            tab=int(st.get("active_tab",0))
+            if 0<=tab<self.tabs.count():self.tabs.setCurrentIndex(tab)
+            self._session_temporary=project.extraction_directory
+            if old_temp:old_temp.cleanup()
+        finally:self._session_restoring=False
+
 
     def _open_data_files(self):
         paths,_=QtWidgets.QFileDialog.getOpenFileNames(
@@ -1226,6 +1620,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.injection_list.addItem(f"{inj.sample_name}   [{inj.name}]{suffix}")
         self.statusBar().showMessage(detail or f"Loaded {len(self.sequence.injections)} injection(s)")
         if self.sequence.injections:self.injection_list.setCurrentRow(0)
+        self._mark_session_dirty()
 
     def _start_load_worker(self, fn, *args, success_message: str):
         if self._loading:return
@@ -2665,11 +3060,13 @@ class MainWindow(QtWidgets.QMainWindow):
                     if separate:
                         fig,axs=plt.subplots(len(prepared),1,sharex=True,figsize=(ps.figure_width,max(ps.figure_height,2.2*len(prepared))),squeeze=False);axes=[a for a in axs[:,0]]
                         for ax,(tr,y) in zip(axes,prepared):
-                            ax.plot(tr.x,y,**self._general_mpl_kwargs(tr),label=tr.name);ax.set_ylabel(tr.y_label,fontsize=publication_font_size(ps,"font_size",style_enabled));ax.set_title(tr.name,fontsize=max(8,ps.font_size))
+                            ax.plot(tr.x,y,**self._general_mpl_kwargs(tr),label=tr.name);draw_mpl_errors(ax,tr,y,self.general_normalize_combo.currentText());ax.set_ylabel(tr.y_label,fontsize=publication_font_size(ps,"font_size",style_enabled));ax.set_title(tr.name,fontsize=max(8,ps.font_size))
                         axes[-1].set_xlabel(ps.xlabel or prepared[0][0].x_label,fontsize=publication_font_size(ps,"font_size",style_enabled))
                     else:
                         fig,ax=plt.subplots(figsize=(ps.figure_width,ps.figure_height));axes=[ax]
-                        for tr,y in prepared:ax.plot(tr.x,y,**self._general_mpl_kwargs(tr),label=tr.name)
+                        for tr,y in prepared:
+                            ax.plot(tr.x,y,**self._general_mpl_kwargs(tr),label=tr.name)
+                            draw_mpl_errors(ax,tr,y,self.general_normalize_combo.currentText())
                         ax.set_title(ps.title or "General plot",fontsize=publication_font_size(ps,"title_font_size",style_enabled));ax.set_xlabel(ps.xlabel or prepared[0][0].x_label,fontsize=publication_font_size(ps,"font_size",style_enabled));ax.set_ylabel(ps.ylabel or prepared[0][0].y_label,fontsize=publication_font_size(ps,"font_size",style_enabled))
                         if ps.legend_visible:ax.legend(loc=ps.legend_location,fontsize=publication_font_size(ps,"legend_font_size",style_enabled))
                 elif self.data_mode=="HPLC" and not self.overlay_active and self.hplc_display_combo.currentText().startswith("Separate") and len(self._visible_chromatogram_traces())>1:
