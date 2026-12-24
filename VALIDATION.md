@@ -139,3 +139,10 @@ If a GUI item fails, copy **Help → System diagnostics** plus the traceback/err
 - Backend layout tests: ring/apex geometry, short label gap, added stem if text moves vertically, no horizontal movement of annotation/mass labels.
 - `python tools/check_v613_callouts_windows.py` uses synthetic spectra to verify annotation stems originate at their true m/z/intensity peak tips and remain connected after Y zoom; saves `release/v613_annotation_smoke/connected_ms_callouts.{png,svg}`.
 - Actual Qt live rendering needs Windows validation; Python scientific calculations and the axis configuration are unchanged.
+
+## v6.1.4 interactive MS annotation layer (development candidate)
+- Independent red MS annotation text is draggable in the Qt viewport and retained as `label_x`/`label_y` in the unchanged `.hplcms` schema.
+- The circle/line marker stays with the original peak, and live connector geometry follows the text.
+- Automatic m/z labels have a per-spectrum manual Show/Hide control table; the settings are saved as `hidden_auto_mz` in session `ui_state`.
+- Matplotlib respects these hidden-auto-label preferences and exact user-edited manual text positions.
+- No pyqtgraph/PySide6 installation was available in the build runner; actual Windows GUI interaction and Qt SVG/PNG exporting remain unverified.
