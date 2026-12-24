@@ -38,7 +38,8 @@ class PlotSettings:
     figure_height: float = 5.5
     export_dpi: int = 300
     qt_export_dpi: int = 600  # Independent of Matplotlib; SVG remains vector
-    qt_ms_export_emphasis: bool = True  # Export-only stroke/opacity boost
+    qt_ms_export_emphasis: bool = True
+    mpl_ms_match_qt_view: bool = True  # Matplotlib MS defaults to the visible Qt zoom  # Export-only stroke/opacity boost
     transparent_export: bool = False
     # General Plot point representation. None of these options alter data.
     general_trace_mode: str = "Points only"  # Points only / Lines + points / Lines only

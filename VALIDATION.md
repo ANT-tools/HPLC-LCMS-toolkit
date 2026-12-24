@@ -122,3 +122,14 @@ If a GUI item fails, copy **Help → System diagnostics** plus the traceback/err
 ## v6.1.1 export polish
 
 `tests/test_v611_export_polish.py`: pure pixel-layout and collision avoidance, Matplotlib label placement and SciencePlots tick/spine visibility, style deserialization, export-only pen restoration on failure. Optional Qt live export check skips when PySide6 and pyqtgraph are absent. Manual Windows/Spyder confirmation remains necessary for actual Qt SVG/PNG appearance.
+
+## v6.1.2 MS annotation positioning
+
+- `PYTHONPATH=src python -m pytest -q`: **140 passed, 2 Qt-dependent skipped**.
+- Synthetic Matplotlib 300-DPI regression figure generated and manually inspected.
+- Matplotlib mass-label X alignment, callout offset, collision handling,
+  Qt visible-range conversion and backwards-compatible PlotSettings tested.
+- Python wheel built successfully.
+- Qt/pyqtgraph cannot be installed in the build environment (network disabled);
+  the Windows smoke test in `tools/check_v612_ms_labels_windows.py` is required.
+- Measured intensities, m/z and OligoHunter scientific algorithms unchanged.

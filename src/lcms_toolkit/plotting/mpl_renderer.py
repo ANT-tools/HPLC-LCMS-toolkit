@@ -91,15 +91,65 @@ def apply_publication_axes(ax, settings, style_enabled: bool = False) -> None:
             ax.tick_params(axis=axis,which="both",**{side:False,"label"+side:False})
 
 
-def apply_ms_label_layout(ax, labels, *, pixel_padding: float = 5.0) -> None:
-    """Relocate only automatically positioned MS labels in a rendered figure.
+def ms_peak_callout(ax, mz: float, intensity: float, color: str, *, size: float = 12.0):
+    """Place a hollow annotation ring *above* the apex, not over the signal.
 
-    ``labels`` contains ``(TextArtist, peak_x, peak_y, fixed)``.  Explicitly
-    positioned annotations stay exactly where the user placed them.  Layout
-    uses display pixels *after* tight_layout and changes text positions only.
+    DrawingArea and AnnotationBbox use display-space offsets. The ring has no
+    filled center; a thin leader identifies the exact data point underneath.
+    Everything stays vector-based in SVG/PDF and responds to output DPI.
+    """
+    from matplotlib.offsetbox import AnnotationBbox, DrawingArea
+    from matplotlib.patches import Circle
+
+    area = DrawingArea(size, size, 0, 0)
+    radius = size * .38
+    circle = Circle((size / 2, size / 2), radius, fill=False,
+                    edgecolor=color, linewidth=1.5)
+    area.add_artist(circle)
+    callout = AnnotationBbox(
+        area, (mz, intensity), xycoords="data", xybox=(0, 15),
+        boxcoords="offset points", frameon=False, pad=0,
+        arrowprops={"arrowstyle": "-", "color": color, "lw": .9,
+                    "shrinkA": size * .4, "shrinkB": 2.0},
+        zorder=9, annotation_clip=True,
+    )
+    ax.add_artist(callout)
+    return callout
+
+
+def ms_qt_view_limits(view_box, *, log_y: bool = False):
+    """Convert a displayed Qt MS view to Matplotlib data-axis limits.
+
+    Qt stores log10 intensity as linear scene Y whereas Matplotlib uses a
+    logarithmic axis. Reject invalid or transient zero-sized ranges.
     """
     import numpy as np
-    from lcms_toolkit.plotting.label_layout import Box, place_label
+    xr, yr = view_box.viewRange()
+    xlo, xhi = map(float, xr)
+    ylo, yhi = map(float, yr)
+    if not (np.isfinite([xlo, xhi, ylo, yhi]).all() and xlo < xhi and ylo < yhi):
+        return None
+    if log_y:
+        ylo, yhi = 10.0 ** ylo, 10.0 ** yhi
+        if not (np.isfinite([ylo, yhi]).all() and ylo > 0 and ylo < yhi):
+            return None
+    return (xlo, xhi), (ylo, yhi)
+
+
+def apply_ms_label_layout(ax, labels, *, pixel_padding: float = 5.0) -> None:
+    """Keep all mass labels aligned to their exact m/z peak coordinates.
+
+    Labels created by the application use data-anchored Matplotlib Annotations
+    with *pixel* offsets. Previously a 2-D greedy layout could move text in X,
+    visually assigning a mass to the wrong adjacent peak. Layout now searches
+    only vertically; when no valid position exists it hides an AUTOMATIC label
+    rather than relocating it over another peak. Manually added labels are
+    always kept, and explicit user positioning is never touched.
+
+    Call this AFTER setting the figure's final output DPI and tight_layout.
+    """
+    import numpy as np
+    from lcms_toolkit.plotting.label_layout import Box, place_vertical_label
 
     if not labels:
         return
@@ -107,38 +157,57 @@ def apply_ms_label_layout(ax, labels, *, pixel_padding: float = 5.0) -> None:
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
     rect = ax.get_window_extent(renderer)
-    # Convert the Matplotlib bottom-left pixel system to top-left coordinates.
     canvas_height = fig.bbox.height
     bounds = Box(rect.x0 + pixel_padding, canvas_height - rect.y1 + pixel_padding,
-                 max(1, rect.width - 2 * pixel_padding),
-                 max(1, rect.height - 2 * pixel_padding))
+                 max(1.0, rect.width - 2 * pixel_padding),
+                 max(1.0, rect.height - 2 * pixel_padding))
     occupied = []
-    variable = []
-    for artist, px, py, fixed in labels:
+    movable = []
+    for entry in labels:
+        artist, px, py, fixed = entry[:4]
+        is_manual = bool(entry[4]) if len(entry) > 4 else False
         if fixed:
             r = artist.get_window_extent(renderer)
             occupied.append(Box(r.x0, canvas_height - r.y1, r.width, r.height))
         else:
-            variable.append((artist, float(px), float(py)))
-    # Reserve the actual visible high-intensity peaks so annotations do not
-    # silently obscure adjacent spectral features.
+            movable.append((artist, float(px), float(py), is_manual))
     obstacles = []
     for px, py in getattr(ax, "_lcms_peak_obstacles", []):
         point = ax.transData.transform((px, py))
         if np.all(np.isfinite(point)):
-            xpos, ypos = float(point[0]), canvas_height - float(point[1])
-            obstacles.append(Box(xpos - 1.6, ypos, 3.2, max(1, bounds.bottom - ypos)))
-    for artist, px, py in variable:
+            x, y = float(point[0]), canvas_height - float(point[1])
+            if bounds.left <= x <= bounds.right and bounds.top <= y <= bounds.bottom:
+                obstacles.append(Box(x - 1.4, y, 2.8, max(1., bounds.bottom - y)))
+    # Annotation callout rings also reserve screen real estate. A generated
+    # m/z label must not obscure a user's red ring or its thin leader.
+    for marker in getattr(ax, "_lcms_marker_obstacles", ()):
+        r = marker.get_window_extent(renderer)
+        if np.all(np.isfinite([r.x0,r.y0,r.width,r.height])):
+            occupied.append(Box(r.x0,canvas_height-r.y1,r.width,r.height))
+    # Persistent user annotations first. Auto-generated labels must yield.
+    movable.sort(key=lambda row: not row[3])
+    for artist, px, py, is_manual in movable:
         point = ax.transData.transform((px, py))
         if not np.all(np.isfinite(point)):
+            if not is_manual:
+                artist.set_visible(False)
             continue
+        x, y = float(point[0]), canvas_height - float(point[1])
         r = artist.get_window_extent(renderer)
-        xpos, ypos = float(point[0]), canvas_height - float(point[1])
-        target = place_label(xpos, ypos, max(r.width, 2), max(r.height, 2), bounds,
-                             occupied, obstacles)
-        # textcoords='offset pixels' ensures offsets are deterministic at any DPI.
-        artist.set_position((target.left + target.width / 2 - xpos,
-                             -(target.bottom - ypos)))
+        w, h = max(float(r.width), 2.0), max(float(r.height), 2.0)
+        # A marker ring sits 15 points above its peak, so persistent labels
+        # have to clear it. Ordinary m/z labels need only a small gap.
+        gap = 31 * fig.dpi / 72.0 if is_manual and getattr(artist, "_lcms_has_circle", False) else 8 * fig.dpi / 72.0
+        target = place_vertical_label(x, y, w, h, bounds, occupied,
+                                      obstacles, gap=gap, max_levels=(8 if is_manual else 3))
+        if target is None:
+            if not is_manual:
+                artist.set_visible(False)
+            # A persistent annotation is never silently dropped; retain its
+            # original data-anchored position for manual editing.
+            continue
+        # Keep horizontal offset = 0 px for all non-fixed labels, forever.
+        artist.set_position((0.0, y - target.bottom))
         artist.set_ha("center")
         artist.set_va("bottom")
         artist.set_rotation(0)
