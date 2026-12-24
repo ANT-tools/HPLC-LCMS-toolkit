@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import math
+from contextlib import contextmanager
 
 
 def display_export_dimensions(
@@ -103,9 +104,42 @@ def _paint_visible_view_as_svg(view, path: Path, background: str) -> None:
         raise OSError(f"Vector export did not produce a valid SVG: {path}")
 
 
+@contextmanager
+def _temporary_strong_ms_trace(curve):
+    """Boost exported single-MS stroke contrast, then restore live Qt styling.
+
+    Qt vector export can make a very thin / partly transparent line look pale
+    against white when viewed at publication scale.  This makes only the
+    exported single-MS trace fully opaque and >=1.6 screen pixels wide.  It
+    NEVER changes the measured intensities, default plot style or live view.
+    """
+    if curve is None:
+        yield
+        return
+    from PySide6 import QtGui
+    old_pen = getattr(getattr(curve, "curve", None), "opts", {}).get("pen")
+    if old_pen is None:
+        yield
+        return
+    original = QtGui.QPen(old_pen)
+    old_opacity = float(curve.opacity())
+    emphasized = QtGui.QPen(original)
+    color = QtGui.QColor(original.color())
+    color.setAlpha(255)
+    emphasized.setColor(color)
+    emphasized.setWidthF(max(1.6, float(original.widthF())))
+    try:
+        curve.setPen(emphasized)
+        curve.setOpacity(1.0)
+        yield
+    finally:
+        curve.setPen(original)
+        curve.setOpacity(old_opacity)
+
+
 def export_visible_qt_plot(view, filename: str | Path, *,
                            width_inches: float = 9.0, dpi: int = 600,
-                           background: str = "#ffffff") -> Path:
+                           background: str = "#ffffff", ms_trace=None) -> Path:
     """High-resolution Qt-style plot export without screenshot upscaling.
 
     PNG: capture the viewport as vector instructions, then rasterize directly
@@ -126,35 +160,36 @@ def export_visible_qt_plot(view, filename: str | Path, *,
     if size.width() <= 0 or size.height() <= 0:
         raise ValueError("Plot view is not visible or has zero size")
 
-    if suffix == ".svg":
-        _paint_visible_view_as_svg(view, path, background)
-        return path
+    with _temporary_strong_ms_trace(ms_trace):
+        if suffix == ".svg":
+            _paint_visible_view_as_svg(view, path, background)
+            return path
 
-    width, height = display_export_dimensions(size.width(), size.height(),
-                                               width_inches, dpi)
-    # Keep the temporary vector entirely separate from the destination.
-    # This also makes export independent of the user's installed SVG viewer.
-    with TemporaryDirectory(prefix="lcms-qt-png-") as folder:
-        svg_path = Path(folder) / "current_view.svg"
-        _paint_visible_view_as_svg(view, svg_path, background)
-        renderer = QSvgRenderer(str(svg_path))
-        if not renderer.isValid():
-            raise OSError("Qt could not load the intermediate vector plot")
-        image = QtGui.QImage(width, height, QtGui.QImage.Format.Format_ARGB32_Premultiplied)
-        if image.isNull():
-            raise MemoryError("Could not allocate high-resolution PNG image")
-        image.fill(QtGui.QColor(background))
-        painter = QtGui.QPainter(image)
-        try:
-            painter.setRenderHints(QtGui.QPainter.RenderHint.Antialiasing |
-                                   QtGui.QPainter.RenderHint.TextAntialiasing |
-                                   QtGui.QPainter.RenderHint.SmoothPixmapTransform)
-            renderer.render(painter, QtCore.QRectF(0.0, 0.0, width, height))
-        finally:
-            painter.end()
-        # Physical resolution is file metadata, not a QPainter text-layout DPI.
-        image.setDotsPerMeterX(round(dpi / 0.0254))
-        image.setDotsPerMeterY(round(dpi / 0.0254))
-        if not image.save(str(path), "PNG"):
-            raise OSError(f"Qt could not write high-resolution PNG: {path}")
-    return path
+        width, height = display_export_dimensions(size.width(), size.height(),
+                                                   width_inches, dpi)
+        # Keep the temporary vector entirely separate from the destination.
+        # This also makes export independent of the user's installed SVG viewer.
+        with TemporaryDirectory(prefix="lcms-qt-png-") as folder:
+            svg_path = Path(folder) / "current_view.svg"
+            _paint_visible_view_as_svg(view, svg_path, background)
+            renderer = QSvgRenderer(str(svg_path))
+            if not renderer.isValid():
+                raise OSError("Qt could not load the intermediate vector plot")
+            image = QtGui.QImage(width, height, QtGui.QImage.Format.Format_ARGB32_Premultiplied)
+            if image.isNull():
+                raise MemoryError("Could not allocate high-resolution PNG image")
+            image.fill(QtGui.QColor(background))
+            painter = QtGui.QPainter(image)
+            try:
+                painter.setRenderHints(QtGui.QPainter.RenderHint.Antialiasing |
+                                       QtGui.QPainter.RenderHint.TextAntialiasing |
+                                       QtGui.QPainter.RenderHint.SmoothPixmapTransform)
+                renderer.render(painter, QtCore.QRectF(0.0, 0.0, width, height))
+            finally:
+                painter.end()
+            # Physical resolution is file metadata, not a QPainter text-layout DPI.
+            image.setDotsPerMeterX(round(dpi / 0.0254))
+            image.setDotsPerMeterY(round(dpi / 0.0254))
+            if not image.save(str(path), "PNG"):
+                raise OSError(f"Qt could not write high-resolution PNG: {path}")
+        return path

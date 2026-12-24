@@ -1,3 +1,11 @@
+## v6.1.1 — annotated MS export quality (development patch)
+
+- Opaque MS/LC peak annotation circle interiors, with stronger visible marker edges in Qt and Matplotlib.
+- Optional, default-on single-MS Qt export-only contrast emphasis; on-screen style is restored even after failed exports.
+- Collision-aware Qt and Matplotlib MS label placement, with manually positioned annotations protected.
+- SciencePlots top/right axes controls now also remove the corresponding major/minor ticks and labels.
+- No scientific algorithms, session schema, or measured intensities changed.
+
 ## v6.1.0 — Composition plotting
 
 - Added 100% stacked categorical bars, stacked areas across numeric cycles and separate component trends ± SD.
