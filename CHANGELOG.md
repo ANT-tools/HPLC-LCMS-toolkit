@@ -1,3 +1,11 @@
+## v6.1.3 — annotation-only callout repair
+
+- Qt MS annotation circles are connected to their real peak tips by a thin leader, even during zoom.
+- User text labels are placed close to their callout rings; if collision avoidance moves the text higher, a second slim leader preserves the association.
+- Avoid moving automatic m/z labels through multiple levels, which made labels appear attached to the wrong nearby peak. Hide crowded automatic labels instead.
+- No changes to axis styles, plot limits, spectrum intensity, MS analysis, or session formats.
+- Windows Qt rendering still requires verification.
+
 ## v6.1.2 — restore peak annotation integrity (development hotfix)
 
 - **Qt:** MS circular annotation rings no longer conceal their measured peak apex; high-contrast hollow circles sit 16 display pixels above the apex and track zoom.

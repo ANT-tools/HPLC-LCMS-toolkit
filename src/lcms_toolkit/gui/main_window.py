@@ -256,7 +256,7 @@ class ChemDrawSelectionDialog(QtWidgets.QDialog):
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.2")
+        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.3")
         self.resize(1500, 900)
 
         self.sequence = None
@@ -276,6 +276,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._spectrum_curve = None
         self._highlight_line = None
         self._annotation_graphics: dict[str, tuple[object, object | None]] = {}
+        self._annotation_callout_stems: dict[str, object] = {}
         self._defined_peak_graphics: dict[str, object] = {}
         self._chrom_defined_graphics: dict[str, object] = {}
         self._chrom_annotation_graphics: dict[str, tuple[object, object | None]] = {}
@@ -1365,7 +1366,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _session_update_title(self):
         suffix=f" — {self._session_path.name}" if self._session_path else " — unsaved session"
-        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.2"+suffix+(" *" if self._session_dirty else ""))
+        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.3"+suffix+(" *" if self._session_dirty else ""))
 
     def _session_ui_state(self):
         ranges = None
@@ -2113,7 +2114,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.plot_stack.setCurrentWidget(self.plot)
         if self.spectrum is None:self.plot.clear();self._spectrum_curve=None;self._highlight_line=None;return
         previous=self.view_box.viewRange() if not reset_view and self._spectrum_curve is not None else None
-        self._clear_plot_legend(); self.plot.clear(); self._spectrum_curve=None; self._highlight_line=None; self._annotation_graphics.clear();self._defined_peak_graphics.clear(); self._rt_region_item=None
+        self._clear_plot_legend(); self.plot.clear(); self._spectrum_curve=None; self._highlight_line=None; self._annotation_graphics.clear();self._annotation_callout_stems.clear();self._defined_peak_graphics.clear(); self._rt_region_item=None
         y=self._display_y(); x_disp,y_disp=minmax_decimate(self.spectrum.mz,y,max_points=20000)
         pen=pg.mkPen(self.plot_settings.color,width=self.plot_settings.line_width,style=self._qt_line_style(self.plot_settings.line_style)); pen.setColor(QtGui.QColor(self.plot_settings.color)); self._spectrum_curve=self.plot.plot(x_disp,y_disp,pen=pen); self._spectrum_curve.setOpacity(self.plot_settings.opacity)
         self._apply_plot_labels(self.plot_settings.xlabel,self.plot_settings.ylabel+(" (log10)" if self.plot_settings.log_y else ""))
@@ -2192,7 +2193,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if not traces:
             self.plot.clear();return
         previous=self.view_box.viewRange() if not reset_view else None
-        self._clear_plot_legend(); self.plot.clear(); self._spectrum_curve=None; self._highlight_line=None; self._annotation_graphics.clear();self._defined_peak_graphics.clear()
+        self._clear_plot_legend(); self.plot.clear(); self._spectrum_curve=None; self._highlight_line=None; self._annotation_graphics.clear();self._annotation_callout_stems.clear();self._defined_peak_graphics.clear()
         for trace in traces:
             item=self.plot.plot(trace.x,trace.y,pen=pg.mkPen(trace.color,width=trace.line_width,style=self._qt_line_style(trace.line_style)),name=trace.name);item.setOpacity(trace.opacity)
         legend=self.plot.addLegend(offset=(10,10)); self._plot_legend=legend; legend.setVisible(self.plot_settings.legend_visible)
@@ -2249,14 +2250,40 @@ class MainWindow(QtWidgets.QMainWindow):
         return float(view_box.mapSceneToView(
             QtCore.QPointF(point.x(), point.y() - float(above_pixels))).y())
 
-    def _layout_ms_labels(self):
-        """MS label alignment: exact m/z X, vertical separation only.
+    def _update_ms_callout_stem(self, ann, apex_display_y: float,
+                                label_anchor_y: float | None = None):
+        """Link the ring to its measured apex and, if needed, to its label.
 
-        Each label is display-size text anchored to its measured mass. Automatic
-        labels with no unoccupied vertical location are hidden, not assigned to
-        the adjacent peak. Manual annotations remain visible; explicit edited
-        positions are not moved. Rings float 16 px above their peak tips so an
-        opaque marker cannot obscure the actual measured apex.
+        Qt coordinates are the current view's scene pixels, converted to data
+        Y without changing x=m/z. NaNs split the two segments to avoid drawing
+        a distracting line THROUGH the ring's hollow center.
+        """
+        from lcms_toolkit.plotting.annotation_callouts import ring_segment_offsets
+        stem=self._annotation_callout_stems.get(ann.annotation_id)
+        if stem is None:return
+        upper_edge,lower_edge=ring_segment_offsets()
+        a=float(ann.mz); ap=float(apex_display_y)
+        lower=self._ms_offset_y(self.view_box,a,ap,lower_edge)
+        xs=[a,a];ys=[ap,lower]
+        if label_anchor_y is not None:
+            # Draw only up to the label's bottom (minus two screen pixels).
+            # Do not cross the ring itself, or draw stems for manually edited
+            # text positions: the user's position is authoritative.
+            top=self._ms_offset_y(self.view_box,a,ap,upper_edge)
+            target=self._ms_offset_y(self.view_box,a,float(label_anchor_y),-2.0)
+            scene_top=self.view_box.mapViewToScene(QtCore.QPointF(a,top)).y()
+            scene_target=self.view_box.mapViewToScene(QtCore.QPointF(a,target)).y()
+            if scene_target < scene_top-1.0:
+                xs += [float('nan'),a,a];ys += [float('nan'),top,target]
+        stem.setData(x=xs,y=ys,connect="finite")
+
+    def _layout_ms_labels(self):
+        """Keep MS annotations attached to their actual peak in screen geometry.
+
+        A ring is lifted above each annotated apex and has a thin, visibly
+        connected stem. Automatic numeric labels are kept close or hidden,
+        not moved to far-away peaks. A manually positioned label is untouched.
+        All positions are display-only and recalculated after any zoom.
         """
         from lcms_toolkit.plotting.label_layout import Box, place_vertical_label
         if self.data_mode != "MS" or self.overlay_active or self.spectrum is None:
@@ -2289,10 +2316,14 @@ class MainWindow(QtWidgets.QMainWindow):
                 y=float(np.log10(max(ann.intensity,1.0))) if self.plot_settings.log_y else float(ann.intensity)
                 # Reposition the ring after X *or Y* zoom, in pixel units.
                 if ann.marker=="circle" and marker is not None:
-                    marker_y=self._ms_offset_y(vb,float(ann.mz),y,16)
+                    from lcms_toolkit.plotting.annotation_callouts import RING_LIFT_PX, ring_segment_offsets
+                    marker_y=self._ms_offset_y(vb,float(ann.mz),y,RING_LIFT_PX)
                     marker.setData(x=[ann.mz],y=[marker_y])
                     ring=marker.sceneBoundingRect()
                     occupied.append(Box(ring.left(),ring.top(),ring.width(),ring.height()))
+                    # The lower stem visibly connects the offset ring to the
+                    # REAL apex. It is updated together with labels on zoom.
+                    self._update_ms_callout_stem(ann, y, label_anchor_y=None)
                 if item is None or not ann.label_visible:
                     continue
                 if ann.label_x is not None or ann.label_y is not None:
@@ -2315,22 +2346,38 @@ class MainWindow(QtWidgets.QMainWindow):
                 w=max(2.,float(native.width()))
                 h=max(2.,float(native.height()))
                 anchor=vb.mapViewToScene(QtCore.QPointF(x,y))
-                # Manual label must clear an elevated 12px circle and connector.
-                gap=35.0 if manual and has_circle else (12.0 if manual else 8.0)
+                # Manual labels start immediately above their callout ring.
+                # They must NOT be sent far away by unrelated strong-peak
+                # strokes; the thin stem keeps the annotated peak identifiable.
+                from lcms_toolkit.plotting.annotation_callouts import annotation_label_gap
+                gap=annotation_label_gap() if manual and has_circle else (8.0 if manual else 6.0)
                 target=place_vertical_label(float(anchor.x()),float(anchor.y()),
-                    w,h,bounds,occupied,obstacles,gap=gap,
-                    max_levels=(8 if manual else 3))
+                    w,h,bounds,occupied,() if manual else obstacles,gap=gap,
+                    max_levels=(5 if manual else 1))
                 if target is None:
                     if not manual:
                         item.hide()
-                    continue
-                # Only move the *Y* value. Never change x or show an unlabelled
-                # mass at a neighboring m/z value merely to avoid a collision.
+                    else:
+                        # Preserve user annotations even near the plot's top.
+                        # Clamp vertically; never silently move their m/z.
+                        fallback_top=max(bounds.top,min(bounds.bottom-h,
+                                float(anchor.y())-gap-h))
+                        target=Box(float(anchor.x())-w/2,fallback_top,w,h)
+                # Only move the Y value. Never change the annotated m/z X.
                 shift=target.top-float(native.top())
                 start_scene=vb.mapViewToScene(QtCore.QPointF(x,y))
                 new_scene=QtCore.QPointF(float(start_scene.x()),float(start_scene.y()+shift))
                 item.setPos(x,float(vb.mapSceneToView(new_scene).y()))
                 occupied.append(target)
+                # Bridge the gap from the ring to its shifted text. Otherwise
+                # a vertical collision adjustment produces floating labels.
+                if manual and has_circle:
+                    annotation=next((a for a in self.annotations if a.source_key==key and
+                              a.visible and a.marker=="circle" and
+                              abs(float(a.mz)-x)<1e-8),None)
+                    if annotation is not None:
+                        self._update_ms_callout_stem(annotation,y,
+                                                     label_anchor_y=float(item.pos().y()))
         except (RuntimeError, ValueError, AttributeError, TypeError):
             # Qt may temporarily be resizing the scene during a zoom.
             return
@@ -2622,6 +2669,10 @@ class MainWindow(QtWidgets.QMainWindow):
         key=self._current_annotation_source(); self.annotations=[a for a in self.annotations if a.source_key!=key]; self._refresh_annotation_table(); self._redraw_annotations()
 
     def _redraw_annotations(self):
+        for stem in list(self._annotation_callout_stems.values()):
+            try:self.plot.removeItem(stem)
+            except Exception:pass
+        self._annotation_callout_stems.clear()
         for marker,text in list(self._annotation_graphics.values()):
             if marker is not None:
                 try:self.plot.removeItem(marker)
@@ -2644,6 +2695,12 @@ class MainWindow(QtWidgets.QMainWindow):
                 marker_item=pg.ScatterPlotItem([ann.mz],[marker_y],size=11,
                     pen=pg.mkPen(ann.color,width=1.8),brush=pg.mkBrush(None),symbol="o")
                 marker_item.setZValue(25);self.plot.addItem(marker_item,ignoreBounds=True)
+                # A visible connection distinguishes a peak callout from an
+                # unrelated floating circular annotation. It does not alter
+                # the underlying spectrum or its plotted opacity.
+                stem=pg.PlotCurveItem(pen=pg.mkPen(QtGui.QColor(ann.color),width=1.0))
+                stem.setZValue(24);self.plot.addItem(stem,ignoreBounds=True)
+                self._annotation_callout_stems[ann.annotation_id]=stem
             text=None
             if ann.label_visible:
                 y=ann.intensity
