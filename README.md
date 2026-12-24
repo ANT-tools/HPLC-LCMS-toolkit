@@ -1,3 +1,5 @@
+**v6.1.1 export quality patch:** See [V611_EXPORT_QUALITY_GUIDE.md](V611_EXPORT_QUALITY_GUIDE.md) for opaque peak markers, MS annotation placement, single-MS Qt trace contrast, and SciencePlots hidden-axis tick fixes.
+
 # HPLC/LC-MS Toolkit v6.1.0
 
 **New in v6.1:** 100% stacked bars, stacked area plots and replicate composition trends with SD. See `V610_COMPOSITION_GUIDE.md`.

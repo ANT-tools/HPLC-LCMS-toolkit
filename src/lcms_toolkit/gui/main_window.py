@@ -256,7 +256,7 @@ class ChemDrawSelectionDialog(QtWidgets.QDialog):
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.0")
+        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.1")
         self.resize(1500, 900)
 
         self.sequence = None
@@ -1365,7 +1365,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _session_update_title(self):
         suffix=f" — {self._session_path.name}" if self._session_path else " — unsaved session"
-        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.0"+suffix+(" *" if self._session_dirty else ""))
+        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.1"+suffix+(" *" if self._session_dirty else ""))
 
     def _session_ui_state(self):
         ranges = None
@@ -2219,11 +2219,16 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _redraw_auto_peak_labels(self,*_args):
         self._clear_auto_peak_labels()
-        if self.data_mode!="MS" or self.overlay_active or self.spectrum is None or not getattr(self,"auto_peak_labels_check",None) or not self.auto_peak_labels_check.isChecked():return
+        if self.data_mode!="MS" or self.overlay_active or self.spectrum is None:return
+        if not getattr(self,"auto_peak_labels_check",None) or not self.auto_peak_labels_check.isChecked():
+            self._layout_ms_labels()
+            return
         try:
             xr=self.view_box.viewRange()[0]; y_raw=self.spectrum.intensity
             peaks=strongest_local_peaks(self.spectrum.mz,y_raw,x_min=xr[0],x_max=xr[1],top_n=self.auto_peak_count_spin.value(),min_relative_pct=self.auto_peak_threshold_spin.value())
-            if not peaks:return
+            if not peaks:
+                self._layout_ms_labels()
+                return
             # Do not duplicate persistent user annotations in the automatic label layer.
             persistent=[a.mz for a in self.annotations if a.source_key==self._current_annotation_source() and a.visible and a.label_visible]
             avoid=max((xr[1]-xr[0])*0.008,1e-6);peaks=[p for p in peaks if not any(abs(p[0]-m)<avoid for m in persistent)]
@@ -2231,10 +2236,70 @@ class MainWindow(QtWidgets.QMainWindow):
             for mz,inten in peaks:
                 y=float(np.log10(max(inten,1.0))) if self.plot_settings.log_y else float(inten)
                 text=pg.TextItem(f"{mz:.4f}",color=QtGui.QColor("#444444"),anchor=(0.5,1.05))
-                text.setPos(mz,y+0.015*span);text.setZValue(30);self.plot.addItem(text);self._auto_peak_labels.append(text)
+                text.setPos(mz,y+0.015*span);text._lcms_peak=(float(mz),float(y));text.setZValue(30);self.plot.addItem(text);self._auto_peak_labels.append(text)
+            self._layout_ms_labels()
         except Exception:
             # Automatic m/z labels are display-only and should never interrupt analysis.
             self._clear_auto_peak_labels()
+
+    def _layout_ms_labels(self):
+        """Place automatic MS labels in viewport pixels without overwriting edits.
+
+        Layout is view-only: annotation label_x/label_y stay unchanged, so
+        saving the session preserves manually chosen positions.  Reserved
+        vertical strips near strong peaks reduce text-over-spectrum collisions.
+        """
+        from lcms_toolkit.plotting.label_layout import Box, place_label
+        if self.data_mode != "MS" or self.overlay_active or self.spectrum is None:
+            return
+        try:
+            vb = self.view_box
+            rect = vb.sceneBoundingRect()
+            bounds = Box(float(rect.left()+4), float(rect.top()+4),
+                         max(1.,float(rect.width()-8)), max(1.,float(rect.height()-8)))
+            if bounds.width < 30 or bounds.height < 30:
+                return
+            xr = vb.viewRange()[0]
+            obstacles=[]
+            peaks=strongest_local_peaks(self.spectrum.mz, self.spectrum.intensity,
+                                       x_min=xr[0], x_max=xr[1], top_n=65,
+                                       min_relative_pct=2.0)
+            for mz,inten in peaks:
+                y=(float(np.log10(max(inten,1.0))) if self.plot_settings.log_y else float(inten))
+                point=vb.mapViewToScene(QtCore.QPointF(float(mz),y))
+                if np.isfinite(point.x()) and np.isfinite(point.y()):
+                    obstacles.append(Box(float(point.x())-1.5,float(point.y()),3.,
+                                         max(1.,bounds.bottom-float(point.y()))))
+            occupied=[]
+            movable=[]
+            key=self._current_annotation_source()
+            for ann in self.annotations:
+                item=self._annotation_graphics.get(ann.annotation_id,(None,None))[1]
+                if item is None or ann.source_key!=key or not ann.visible or not ann.label_visible:
+                    continue
+                if ann.label_x is not None or ann.label_y is not None:
+                    box=item.sceneBoundingRect()
+                    occupied.append(Box(box.left(),box.top(),box.width(),box.height()))
+                else:
+                    y=float(np.log10(max(ann.intensity,1.0))) if self.plot_settings.log_y else float(ann.intensity)
+                    movable.append((item,float(ann.mz),y))
+            # Persistent annotations take precedence over display-only labels.
+            for item in self._auto_peak_labels:
+                x,y=getattr(item,"_lcms_peak",(float(item.pos().x()),float(item.pos().y())))
+                movable.append((item,x,y))
+            for item,x,y in movable:
+                if not (np.isfinite(x) and np.isfinite(y)):
+                    continue
+                anchor=vb.mapViewToScene(QtCore.QPointF(x,y))
+                native=item.boundingRect()
+                w=max(4.,float(native.width()));h=max(4.,float(native.height()))
+                box=place_label(float(anchor.x()),float(anchor.y()),w,h,bounds,occupied,obstacles)
+                item_scene=QtCore.QPointF(box.left-native.left(),box.top-native.top())
+                item.setPos(vb.mapSceneToView(item_scene))
+                occupied.append(box)
+        except (RuntimeError, ValueError, AttributeError, TypeError):
+            # Qt may be mid-layout when a zoom or file load changes axes.
+            return
 
     def _resolve_regular_molecule(self):
         idx=self.input_mode_combo.currentIndex()
@@ -2541,14 +2606,15 @@ class MainWindow(QtWidgets.QMainWindow):
             elif ann.marker=="circle":
                 y0=ann.intensity
                 if self.plot_settings.log_y:y0=float(np.log10(max(y0,1.0)))
-                marker_item=pg.ScatterPlotItem([ann.mz],[y0],size=11,pen=pg.mkPen(ann.color,width=1.4),brush=pg.mkBrush(255,255,255,170),symbol="o");self.plot.addItem(marker_item)
+                marker_item=pg.ScatterPlotItem([ann.mz],[y0],size=11,pen=pg.mkPen(ann.color,width=1.8),brush=pg.mkBrush(QtGui.QColor(self.plot_settings.background_color)),symbol="o");marker_item.setZValue(25);self.plot.addItem(marker_item)
             text=None
             if ann.label_visible:
                 y=ann.intensity
                 if self.plot_settings.log_y:y=float(np.log10(max(y,1.0)))
                 x_pos=ann.mz if ann.label_x is None else ann.label_x;y_pos=y if ann.label_y is None else ann.label_y
-                text=pg.TextItem(annotation_label(ann),color=ann.color,anchor=(0,1));text.setPos(x_pos,y_pos);self.plot.addItem(text)
+                text=pg.TextItem(annotation_label(ann),color=ann.color,anchor=(0.5,1));text.setPos(x_pos,y_pos);text.setZValue(35);self.plot.addItem(text)
             self._annotation_graphics[ann.annotation_id]=(marker_item,text)
+        self._schedule_auto_peak_labels()
 
     # ---------- Chromatographic peak annotations ----------
     def _chrom_source_prefix(self):
@@ -2763,7 +2829,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if plot is None:continue
             marker=None
             if ann.marker=="line":marker=pg.InfiniteLine(pos=ann.rt_min,angle=90,pen=pg.mkPen(ann.color,width=1.1,style=QtCore.Qt.PenStyle.DashLine),movable=False);marker._lc_plot=plot;plot.addItem(marker)
-            elif ann.marker=="circle":marker=pg.ScatterPlotItem([ann.rt_min],[ann.signal],size=11,pen=pg.mkPen(ann.color,width=1.4),brush=pg.mkBrush(255,255,255,170),symbol="o");marker._lc_plot=plot;plot.addItem(marker)
+            elif ann.marker=="circle":marker=pg.ScatterPlotItem([ann.rt_min],[ann.signal],size=11,pen=pg.mkPen(ann.color,width=1.8),brush=pg.mkBrush(QtGui.QColor(self.plot_settings.background_color)),symbol="o");marker._lc_plot=plot;plot.addItem(marker)
             text=None
             if ann.label_visible:
                 label=(ann.label.strip() or ann.assignment.strip() or "Peak")+f"\n{ann.rt_min:.3f} min";text=pg.TextItem(label,color=ann.color,anchor=(0,1));text.setPos(ann.rt_min if ann.label_x is None else ann.label_x,ann.signal if ann.label_y is None else ann.label_y);text._lc_plot=plot;plot.addItem(text)
@@ -2941,13 +3007,14 @@ class MainWindow(QtWidgets.QMainWindow):
         science=QtWidgets.QComboBox();science.addItems(["Toolkit default","Science","Nature","IEEE"]);science.setCurrentText(ps.science_style)
         no_latex=QtWidgets.QCheckBox("Use no-latex override");no_latex.setChecked(ps.use_no_latex);no_latex.setToolTip("Recommended for lab PCs; avoids requiring a LaTeX installation")
         figw=QtWidgets.QDoubleSpinBox();figw.setRange(2,20);figw.setValue(ps.figure_width);figh=QtWidgets.QDoubleSpinBox();figh.setRange(2,20);figh.setValue(ps.figure_height);dpi=QtWidgets.QSpinBox();dpi.setRange(72,1200);dpi.setValue(ps.export_dpi);qt_dpi=QtWidgets.QSpinBox();qt_dpi.setRange(150,1200);qt_dpi.setValue(ps.qt_export_dpi);qt_dpi.setToolTip("Rasterized from the Qt vector scene; default 600 DPI. SVG is always vector.");transparent=QtWidgets.QCheckBox();transparent.setChecked(ps.transparent_export)
-        pf.addRow("Publication style",science);pf.addRow(QtWidgets.QLabel("Live Qt preview approximates SciencePlots; export uses Matplotlib style."));pf.addRow(no_latex);pf.addRow("Figure width (in)",figw);pf.addRow("Figure height (in)",figh);pf.addRow("Matplotlib PNG DPI",dpi);pf.addRow("Qt PNG DPI",qt_dpi);pf.addRow("Transparent background",transparent);tabs.addTab(pub,"Publication/export")
+        ms_boost=QtWidgets.QCheckBox("Emphasize single-MS trace in Qt export");ms_boost.setChecked(ps.qt_ms_export_emphasis);ms_boost.setToolTip("Full opacity and at least 1.6 screen-pixel stroke, export only; restores the on-screen trace afterward.")
+        pf.addRow("Publication style",science);pf.addRow(QtWidgets.QLabel("Live Qt preview approximates SciencePlots; export uses Matplotlib style."));pf.addRow(no_latex);pf.addRow("Figure width (in)",figw);pf.addRow("Figure height (in)",figh);pf.addRow("Matplotlib PNG DPI",dpi);pf.addRow("Qt PNG DPI",qt_dpi);pf.addRow("Transparent background",transparent);pf.addRow(ms_boost);tabs.addTab(pub,"Publication/export")
 
         preset_row=QtWidgets.QHBoxLayout();save_preset=QtWidgets.QPushButton("Save style preset…");load_preset=QtWidgets.QPushButton("Load style preset…");preset_row.addWidget(save_preset);preset_row.addWidget(load_preset);preset_row.addStretch(1);outer.addLayout(preset_row)
         buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok|QtWidgets.QDialogButtonBox.StandardButton.Cancel);buttons.accepted.connect(dlg.accept);buttons.rejected.connect(dlg.reject);outer.addWidget(buttons)
 
         def collect():
-            return PlotSettings(title=title.text(),xlabel=xlabel.text(),ylabel=ylabel.text(),line_width=width.value(),line_style=style.currentText(),opacity=opacity.value(),font_size=font.value(),title_font_size=title_font.value(),tick_font_size=tick_font.value(),show_grid=grid.isChecked(),log_y=logy.isChecked(),color=chosen["value"],background_color=bg["value"],show_top_spine=top.isChecked(),show_right_spine=right.isChecked(),show_left_spine=left.isChecked(),show_bottom_spine=bottom.isChecked(),spine_width=spine.value(),tick_direction=tickdir.currentText(),show_minor_ticks=minor.isChecked(),legend_visible=legend.isChecked(),legend_location=legend_loc.currentText(),legend_font_size=legend_font.value(),science_style=science.currentText(),use_no_latex=no_latex.isChecked(),figure_width=figw.value(),figure_height=figh.value(),export_dpi=dpi.value(),qt_export_dpi=qt_dpi.value(),transparent_export=transparent.isChecked(),general_trace_mode=representation.currentText(),general_marker_shape=marker.currentText(),general_marker_size=marker_size.value(),general_marker_filled=marker_fill.isChecked(),general_marker_edge_width=marker_edge_width.value(),x_tick_mode=x_ticks.currentText(),x_tick_step=x_step.value(),y_tick_mode=y_ticks.currentText(),y_tick_step=y_step.value(),x_limits=(x_min.value(),x_max.value()) if x_limits_on.isChecked() else None,y_limits=(y_min.value(),y_max.value()) if y_limits_on.isChecked() else None)
+            return PlotSettings(title=title.text(),xlabel=xlabel.text(),ylabel=ylabel.text(),line_width=width.value(),line_style=style.currentText(),opacity=opacity.value(),font_size=font.value(),title_font_size=title_font.value(),tick_font_size=tick_font.value(),show_grid=grid.isChecked(),log_y=logy.isChecked(),color=chosen["value"],background_color=bg["value"],show_top_spine=top.isChecked(),show_right_spine=right.isChecked(),show_left_spine=left.isChecked(),show_bottom_spine=bottom.isChecked(),spine_width=spine.value(),tick_direction=tickdir.currentText(),show_minor_ticks=minor.isChecked(),legend_visible=legend.isChecked(),legend_location=legend_loc.currentText(),legend_font_size=legend_font.value(),science_style=science.currentText(),use_no_latex=no_latex.isChecked(),figure_width=figw.value(),figure_height=figh.value(),export_dpi=dpi.value(),qt_export_dpi=qt_dpi.value(),qt_ms_export_emphasis=ms_boost.isChecked(),transparent_export=transparent.isChecked(),general_trace_mode=representation.currentText(),general_marker_shape=marker.currentText(),general_marker_size=marker_size.value(),general_marker_filled=marker_fill.isChecked(),general_marker_edge_width=marker_edge_width.value(),x_tick_mode=x_ticks.currentText(),x_tick_step=x_step.value(),y_tick_mode=y_ticks.currentText(),y_tick_step=y_step.value(),x_limits=(x_min.value(),x_max.value()) if x_limits_on.isChecked() else None,y_limits=(y_min.value(),y_max.value()) if y_limits_on.isChecked() else None)
 
         def save_style():
             path,_=QtWidgets.QFileDialog.getSaveFileName(dlg,"Save plot style","plot_style.json","Plot style (*.json)")
@@ -2959,7 +3026,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if not path:return
             try:
                 loaded=PlotSettings.load(path)
-                title.setText(loaded.title);xlabel.setText(loaded.xlabel);ylabel.setText(loaded.ylabel);width.setValue(loaded.line_width);style.setCurrentText(loaded.line_style);opacity.setValue(loaded.opacity);font.setValue(loaded.font_size);title_font.setValue(loaded.title_font_size);tick_font.setValue(loaded.tick_font_size);grid.setChecked(loaded.show_grid);logy.setChecked(loaded.log_y);chosen["value"]=loaded.color;color_btn.setText(loaded.color);bg["value"]=loaded.background_color;bg_btn.setText(loaded.background_color);top.setChecked(loaded.show_top_spine);right.setChecked(loaded.show_right_spine);left.setChecked(loaded.show_left_spine);bottom.setChecked(loaded.show_bottom_spine);spine.setValue(loaded.spine_width);tickdir.setCurrentText(loaded.tick_direction);minor.setChecked(loaded.show_minor_ticks);legend.setChecked(loaded.legend_visible);legend_loc.setCurrentText(loaded.legend_location);legend_font.setValue(loaded.legend_font_size);science.setCurrentText(loaded.science_style);no_latex.setChecked(loaded.use_no_latex);figw.setValue(loaded.figure_width);figh.setValue(loaded.figure_height);dpi.setValue(loaded.export_dpi);qt_dpi.setValue(loaded.qt_export_dpi);transparent.setChecked(loaded.transparent_export)
+                title.setText(loaded.title);xlabel.setText(loaded.xlabel);ylabel.setText(loaded.ylabel);width.setValue(loaded.line_width);style.setCurrentText(loaded.line_style);opacity.setValue(loaded.opacity);font.setValue(loaded.font_size);title_font.setValue(loaded.title_font_size);tick_font.setValue(loaded.tick_font_size);grid.setChecked(loaded.show_grid);logy.setChecked(loaded.log_y);chosen["value"]=loaded.color;color_btn.setText(loaded.color);bg["value"]=loaded.background_color;bg_btn.setText(loaded.background_color);top.setChecked(loaded.show_top_spine);right.setChecked(loaded.show_right_spine);left.setChecked(loaded.show_left_spine);bottom.setChecked(loaded.show_bottom_spine);spine.setValue(loaded.spine_width);tickdir.setCurrentText(loaded.tick_direction);minor.setChecked(loaded.show_minor_ticks);legend.setChecked(loaded.legend_visible);legend_loc.setCurrentText(loaded.legend_location);legend_font.setValue(loaded.legend_font_size);science.setCurrentText(loaded.science_style);no_latex.setChecked(loaded.use_no_latex);figw.setValue(loaded.figure_width);figh.setValue(loaded.figure_height);dpi.setValue(loaded.export_dpi);qt_dpi.setValue(loaded.qt_export_dpi);ms_boost.setChecked(loaded.qt_ms_export_emphasis);transparent.setChecked(loaded.transparent_export)
                 representation.setCurrentText(loaded.general_trace_mode);marker.setCurrentText(loaded.general_marker_shape);marker_size.setValue(loaded.general_marker_size);marker_fill.setChecked(loaded.general_marker_filled);marker_edge_width.setValue(loaded.general_marker_edge_width)
                 x_ticks.setCurrentText(loaded.x_tick_mode);x_step.setValue(loaded.x_tick_step);y_ticks.setCurrentText(loaded.y_tick_mode);y_step.setValue(loaded.y_tick_step)
                 x_limits_on.setChecked(loaded.x_limits is not None);y_limits_on.setChecked(loaded.y_limits is not None)
@@ -3064,11 +3131,15 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             path = str(normalized_save_path(path, selected_filter, (".png", ".svg")))
             view = self.plot_stack.currentWidget()
+            if self.data_mode=="MS" and not self.overlay_active:
+                self._layout_ms_labels()
             saved = export_visible_qt_plot(
                 view, path,
                 width_inches=self.plot_settings.figure_width,
                 dpi=self.plot_settings.qt_export_dpi,
                 background=self.plot_settings.background_color,
+                ms_trace=(self._spectrum_curve if self.data_mode=="MS" and not self.overlay_active
+                          and self.plot_settings.qt_ms_export_emphasis else None),
             )
             self.statusBar().showMessage(f"Saved Qt plot ({self.plot_settings.qt_export_dpi} DPI for PNG): {saved}", 10000)
         except Exception as exc:
@@ -3083,6 +3154,7 @@ class MainWindow(QtWidgets.QMainWindow):
             path = str(normalized_save_path(path, selected_filter, (".png", ".pdf", ".svg", ".tiff", ".tif")))
             import contextlib
             import matplotlib.pyplot as plt
+            from lcms_toolkit.plotting.mpl_renderer import apply_ms_label_layout
             styles=scienceplot_styles(self.plot_settings.science_style,self.plot_settings.use_no_latex);style_context=contextlib.nullcontext();style_enabled=False
             if styles:
                 try:
@@ -3117,7 +3189,7 @@ class MainWindow(QtWidgets.QMainWindow):
                         for ann in self.chrom_annotations:
                             if ann.source_key!=source or not ann.visible:continue
                             if ann.marker=="line":ax.axvline(ann.rt_min,color=ann.color,linewidth=1.0,linestyle="--",alpha=.8)
-                            elif ann.marker=="circle":ax.scatter([ann.rt_min],[ann.signal],facecolors="none",edgecolors=ann.color,s=35)
+                            elif ann.marker=="circle":ax.scatter([ann.rt_min],[ann.signal],facecolors=ax.get_facecolor(),edgecolors=ann.color,s=45,linewidths=1.6,zorder=9)
                             if ann.label_visible:
                                 txt=(ann.label.strip() or ann.assignment.strip() or "Peak")+f"\n{ann.rt_min:.3f} min"
                                 if ann.label_x is None and ann.label_y is None:ax.annotate(txt,xy=(ann.rt_min,ann.signal),xytext=(3,6),textcoords="offset points",rotation=90,va="bottom",fontsize=max(7,ps.font_size-2),color=ann.color)
@@ -3139,7 +3211,7 @@ class MainWindow(QtWidgets.QMainWindow):
                             for ann in self.chrom_annotations:
                                 if ann.source_key!=source or not ann.visible:continue
                                 if ann.marker=="line":ax.axvline(ann.rt_min,color=ann.color,linewidth=1.0,linestyle="--",alpha=.8)
-                                elif ann.marker=="circle":ax.scatter([ann.rt_min],[ann.signal],facecolors="none",edgecolors=ann.color,s=35)
+                                elif ann.marker=="circle":ax.scatter([ann.rt_min],[ann.signal],facecolors=ax.get_facecolor(),edgecolors=ann.color,s=45,linewidths=1.6,zorder=9)
                                 if ann.label_visible:
                                     txt=(ann.label.strip() or ann.assignment.strip() or "Peak")+f"\n{ann.rt_min:.3f} min";ax.annotate(txt,xy=(ann.rt_min,ann.signal),xytext=(3,6),textcoords="offset points",rotation=90,va="bottom",fontsize=max(7,ps.font_size-2),color=ann.color)
                         if ps.legend_visible and len(visible)>1:ax.legend(loc=ps.legend_location,fontsize=publication_font_size(ps,"legend_font_size",style_enabled))
@@ -3149,19 +3221,43 @@ class MainWindow(QtWidgets.QMainWindow):
                         ax.plot(self.spectrum.mz,self.spectrum.intensity,linewidth=ps.line_width,color=ps.color,linestyle=matplotlib_linestyle(ps.line_style),alpha=ps.opacity);ax.set_title(ps.title,fontsize=publication_font_size(ps,"title_font_size",style_enabled));ax.set_xlabel(ps.xlabel,fontsize=publication_font_size(ps,"font_size",style_enabled));ax.set_ylabel(ps.ylabel,fontsize=publication_font_size(ps,"font_size",style_enabled))
                         if ps.log_y:ax.set_yscale("log")
                         key=self._current_annotation_source()
+                        ms_layout=[]
                         for ann in self.annotations:
                             if ann.source_key!=key or not ann.visible:continue
                             if ann.marker=="line":ax.axvline(ann.mz,color=ann.color,linewidth=1.0,linestyle="--",alpha=.8)
-                            elif ann.marker=="circle":ax.scatter([ann.mz],[max(ann.intensity,1e-12)],facecolors="none",edgecolors=ann.color,s=35)
+                            elif ann.marker=="circle":ax.scatter([ann.mz],[max(ann.intensity,1e-12)],facecolors=ax.get_facecolor(),edgecolors=ann.color,s=45,linewidths=1.6,zorder=9)
                             if ann.label_visible:
-                                if ann.label_x is None and ann.label_y is None:ax.annotate(annotation_label(ann),xy=(ann.mz,max(ann.intensity,1e-12)),xytext=(3,6),textcoords="offset points",rotation=90,va="bottom",fontsize=max(7,ps.font_size-2),color=ann.color)
-                                else:ax.text(ann.mz if ann.label_x is None else ann.label_x,max(ann.intensity,1e-12) if ann.label_y is None else ann.label_y,annotation_label(ann),fontsize=max(7,ps.font_size-2),color=ann.color,rotation=90,va="bottom")
+                                peak_y=max(ann.intensity,1e-12)
+                                if ann.label_x is None and ann.label_y is None:
+                                    artist=ax.annotate(annotation_label(ann),xy=(ann.mz,peak_y),xytext=(0,8),
+                                        textcoords="offset pixels",rotation=0,ha="center",va="bottom",
+                                        fontsize=max(7,ps.font_size-2),color=ann.color,zorder=12)
+                                    ms_layout.append((artist,ann.mz,peak_y,False))
+                                else:
+                                    artist=ax.text(ann.mz if ann.label_x is None else ann.label_x,
+                                        peak_y if ann.label_y is None else ann.label_y,
+                                        annotation_label(ann),fontsize=max(7,ps.font_size-2),
+                                        color=ann.color,rotation=0,ha="center",va="bottom",zorder=12)
+                                    ms_layout.append((artist,ann.mz,peak_y,True))
+                        manual_positions=[ann.mz for ann in self.annotations if ann.source_key==key and ann.visible and ann.label_visible]
+                        xlims=ax.get_xlim();avoid=max((xlims[1]-xlims[0])*.008,1e-6)
                         if self.auto_peak_labels_check.isChecked():
-                            for mz,inten in strongest_local_peaks(self.spectrum.mz,self.spectrum.intensity,top_n=self.auto_peak_count_spin.value(),min_relative_pct=self.auto_peak_threshold_spin.value()):ax.annotate(f"{mz:.4f}",xy=(mz,max(inten,1e-12)),xytext=(0,5),textcoords="offset points",rotation=90,ha="center",va="bottom",fontsize=max(6,ps.font_size-3),color="#555555")
+                            for mz,inten in strongest_local_peaks(self.spectrum.mz,self.spectrum.intensity,top_n=self.auto_peak_count_spin.value(),min_relative_pct=self.auto_peak_threshold_spin.value()):
+                                if any(abs(mz-other)<avoid for other in manual_positions):continue
+                                artist=ax.annotate(f"{mz:.4f}",xy=(mz,max(inten,1e-12)),xytext=(0,8),
+                                    textcoords="offset pixels",rotation=0,ha="center",va="bottom",
+                                    fontsize=max(6,ps.font_size-3),color="#444444",zorder=11)
+                                ms_layout.append((artist,mz,max(inten,1e-12),False))
+                        ax._lcms_ms_labels=ms_layout
+                        ax._lcms_peak_obstacles=strongest_local_peaks(
+                            self.spectrum.mz,self.spectrum.intensity,top_n=65,min_relative_pct=2.0)
                 for ax in axes:
                     apply_publication_axes(ax, ps, style_enabled)
                 try:
                     fig.tight_layout()
+                    for ax in axes:
+                        if hasattr(ax,"_lcms_ms_labels"):
+                            apply_ms_label_layout(ax,ax._lcms_ms_labels)
                     fig.savefig(path, dpi=ps.export_dpi, transparent=ps.transparent_export)
                 finally:
                     plt.close(fig)

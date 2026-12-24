@@ -117,3 +117,8 @@ If a GUI item fails, copy **Help → System diagnostics** plus the traceback/err
 4. Select a sample trace, choose a reference trace originating from another loaded file, and run subtraction.
 5. In General Plot overlay mode, change Plot Settings title/X label/Y label/background and confirm the interactive plot updates after accepting the dialog.
 6. Export the General Plot overlay and confirm the custom title/X/Y labels match the interactive settings.
+
+
+## v6.1.1 export polish
+
+`tests/test_v611_export_polish.py`: pure pixel-layout and collision avoidance, Matplotlib label placement and SciencePlots tick/spine visibility, style deserialization, export-only pen restoration on failure. Optional Qt live export check skips when PySide6 and pyqtgraph are absent. Manual Windows/Spyder confirmation remains necessary for actual Qt SVG/PNG appearance.

@@ -82,3 +82,64 @@ def apply_publication_axes(ax, settings, style_enabled: bool = False) -> None:
     if not style_enabled or settings.spine_width != defaults.spine_width:
         for spine in ax.spines.values():
             spine.set_linewidth(settings.spine_width)
+    # SciencePlots can enable top/right ticks independently of the spine.
+    # An explicitly disabled axis means neither its line nor major/minor tick
+    # marks nor labels may appear.  Do this AFTER the style has been applied.
+    for side,axis in (("top","x"),("bottom","x"),("left","y"),("right","y")):
+        if not getattr(settings,f"show_{side}_spine"):
+            ax.spines[side].set_visible(False)
+            ax.tick_params(axis=axis,which="both",**{side:False,"label"+side:False})
+
+
+def apply_ms_label_layout(ax, labels, *, pixel_padding: float = 5.0) -> None:
+    """Relocate only automatically positioned MS labels in a rendered figure.
+
+    ``labels`` contains ``(TextArtist, peak_x, peak_y, fixed)``.  Explicitly
+    positioned annotations stay exactly where the user placed them.  Layout
+    uses display pixels *after* tight_layout and changes text positions only.
+    """
+    import numpy as np
+    from lcms_toolkit.plotting.label_layout import Box, place_label
+
+    if not labels:
+        return
+    fig = ax.figure
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    rect = ax.get_window_extent(renderer)
+    # Convert the Matplotlib bottom-left pixel system to top-left coordinates.
+    canvas_height = fig.bbox.height
+    bounds = Box(rect.x0 + pixel_padding, canvas_height - rect.y1 + pixel_padding,
+                 max(1, rect.width - 2 * pixel_padding),
+                 max(1, rect.height - 2 * pixel_padding))
+    occupied = []
+    variable = []
+    for artist, px, py, fixed in labels:
+        if fixed:
+            r = artist.get_window_extent(renderer)
+            occupied.append(Box(r.x0, canvas_height - r.y1, r.width, r.height))
+        else:
+            variable.append((artist, float(px), float(py)))
+    # Reserve the actual visible high-intensity peaks so annotations do not
+    # silently obscure adjacent spectral features.
+    obstacles = []
+    for px, py in getattr(ax, "_lcms_peak_obstacles", []):
+        point = ax.transData.transform((px, py))
+        if np.all(np.isfinite(point)):
+            xpos, ypos = float(point[0]), canvas_height - float(point[1])
+            obstacles.append(Box(xpos - 1.6, ypos, 3.2, max(1, bounds.bottom - ypos)))
+    for artist, px, py in variable:
+        point = ax.transData.transform((px, py))
+        if not np.all(np.isfinite(point)):
+            continue
+        r = artist.get_window_extent(renderer)
+        xpos, ypos = float(point[0]), canvas_height - float(point[1])
+        target = place_label(xpos, ypos, max(r.width, 2), max(r.height, 2), bounds,
+                             occupied, obstacles)
+        # textcoords='offset pixels' ensures offsets are deterministic at any DPI.
+        artist.set_position((target.left + target.width / 2 - xpos,
+                             -(target.bottom - ypos)))
+        artist.set_ha("center")
+        artist.set_va("bottom")
+        artist.set_rotation(0)
+        occupied.append(target)
