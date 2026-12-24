@@ -133,3 +133,9 @@ If a GUI item fails, copy **Help → System diagnostics** plus the traceback/err
 - Qt/pyqtgraph cannot be installed in the build environment (network disabled);
   the Windows smoke test in `tools/check_v612_ms_labels_windows.py` is required.
 - Measured intensities, m/z and OligoHunter scientific algorithms unchanged.
+
+## v6.1.3 connected annotation callouts
+
+- Backend layout tests: ring/apex geometry, short label gap, added stem if text moves vertically, no horizontal movement of annotation/mass labels.
+- `python tools/check_v613_callouts_windows.py` uses synthetic spectra to verify annotation stems originate at their true m/z/intensity peak tips and remain connected after Y zoom; saves `release/v613_annotation_smoke/connected_ms_callouts.{png,svg}`.
+- Actual Qt live rendering needs Windows validation; Python scientific calculations and the axis configuration are unchanged.

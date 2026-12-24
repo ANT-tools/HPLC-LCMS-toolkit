@@ -1,3 +1,6 @@
+> **Development v6.1.3:** MS annotation callouts now connect each hollow circle to its measured peak and keep red labels close to their markers. No axis changes. See [V613_ANNOTATION_CALLOUT_FIX.md](V613_ANNOTATION_CALLOUT_FIX.md).
+> Keep your working v6.1.2 copy until the Windows Qt test passes.
+
 > **Development v6.1.2:** MS annotation alignment and peak-marker export fix.
 > See [V612_MS_ANNOTATION_FIX_GUIDE.md](V612_MS_ANNOTATION_FIX_GUIDE.md).
 > Keep v6.1.1 as a backup until the Windows Qt smoke test passes.
