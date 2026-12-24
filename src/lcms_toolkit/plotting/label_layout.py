@@ -82,3 +82,43 @@ def place_label(anchor_x: float, anchor_y: float, width: float, height: float,
             best = box
     assert best is not None
     return best
+
+
+
+def place_vertical_label(anchor_x: float, anchor_y: float, width: float, height: float,
+                         bounds: Box, occupied=(), peak_obstacles=(), *,
+                         gap: float = 8.0, max_levels: int = 10) -> Box | None:
+    """Position a spectral label ABOVE its true peak without changing its X.
+
+    This is deliberately not the 2-D greedy layout above. A label for m/z 161
+    must never visually migrate to a nearby m/z 173 peak. We search vertically
+    upward in display pixels. If the plot is too crowded or the label cannot fit
+    horizontally, return None: automatic labels may be hidden, but never falsely
+    attributed to another peak. Persistent user labels may be shown at their
+    original coordinates instead of being silently hidden.
+    """
+    if not all(math.isfinite(v) for v in
+               (anchor_x, anchor_y, width, height, bounds.left, bounds.top,
+                bounds.width, bounds.height, gap)):
+        raise ValueError("Invalid non-finite label placement input")
+    if min(width, height, bounds.width, bounds.height) <= 0:
+        raise ValueError("Label dimensions and bounds must be positive")
+    left = anchor_x - width / 2.0
+    if left < bounds.left or left + width > bounds.right:
+        return None
+    # The nearest free vertical position takes precedence; do not drift in X.
+    distance = max(2.0, float(gap))
+    step = height + 7.0
+    for level in range(max(1, int(max_levels))):
+        top = anchor_y - distance - height - level * step
+        if top < bounds.top:
+            break
+        if top + height > bounds.bottom:
+            continue
+        box = Box(left, top, width, height)
+        if any(overlap_area(box, other, margin=3.0) > 0 for other in occupied):
+            continue
+        if any(overlap_area(box, other, margin=2.0) > 0 for other in peak_obstacles):
+            continue
+        return box
+    return None

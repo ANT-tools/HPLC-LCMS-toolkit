@@ -1,3 +1,7 @@
+> **Development v6.1.2:** MS annotation alignment and peak-marker export fix.
+> See [V612_MS_ANNOTATION_FIX_GUIDE.md](V612_MS_ANNOTATION_FIX_GUIDE.md).
+> Keep v6.1.1 as a backup until the Windows Qt smoke test passes.
+
 **v6.1.1 export quality patch:** See [V611_EXPORT_QUALITY_GUIDE.md](V611_EXPORT_QUALITY_GUIDE.md) for opaque peak markers, MS annotation placement, single-MS Qt trace contrast, and SciencePlots hidden-axis tick fixes.
 
 # HPLC/LC-MS Toolkit v6.1.0

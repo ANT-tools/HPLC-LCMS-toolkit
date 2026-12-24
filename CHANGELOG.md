@@ -1,3 +1,12 @@
+## v6.1.2 — restore peak annotation integrity (development hotfix)
+
+- **Qt:** MS circular annotation rings no longer conceal their measured peak apex; high-contrast hollow circles sit 16 display pixels above the apex and track zoom.
+- **Qt and Matplotlib:** m/z labels stay vertically aligned to their true peaks. Automatic labels that cannot fit without collision hide instead of wandering horizontally; explicit manual positions remain fixed.
+- **Matplotlib:** single-MS publication exports match the active Qt zoom by default; optional full-range export remains available in Plot settings.
+- **Matplotlib:** MS marker rings use thin leader callouts; labels are laid out at the final export DPI and avoid annotation rings.
+- Added tests for m/z alignment, ring offset and DPI-consistent figure rendering, plus a Windows Qt smoke-test tool.
+- No scientific calculation changes; Windows Qt visual confirmation still pending.
+
 ## v6.1.1 — annotated MS export quality (development patch)
 
 - Opaque MS/LC peak annotation circle interiors, with stronger visible marker edges in Qt and Matplotlib.
