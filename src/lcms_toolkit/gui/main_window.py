@@ -7,6 +7,8 @@ import numpy as np
 import pandas as pd
 from PySide6 import QtCore, QtGui, QtWidgets
 import pyqtgraph as pg
+from lcms_toolkit.gui.ms_annotation_layer import DraggableMSLabel
+from lcms_toolkit.plotting.ms_label_state import mz_token, is_hidden, set_hidden, as_json, from_json
 
 from lcms_toolkit.io.agilent_sequence import cleanup_sequence
 from lcms_toolkit.io.unified import load_agilent_run, load_agilent_chromatography_for_injection
@@ -256,7 +258,7 @@ class ChemDrawSelectionDialog(QtWidgets.QDialog):
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.3")
+        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.4")
         self.resize(1500, 900)
 
         self.sequence = None
@@ -301,6 +303,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._hplc_plot_signature = None
         self._hplc_controls_injection_id = None
         self._auto_peak_labels: list[object] = []
+        self._auto_peak_candidates: list[tuple[float, float]] = []
+        self._hidden_auto_mz: dict[str, set[str]] = {}
+        self._annotation_drag_active = False
         self._auto_peak_timer = QtCore.QTimer(self); self._auto_peak_timer.setSingleShot(True); self._auto_peak_timer.setInterval(120)
         self._auto_peak_timer.timeout.connect(self._redraw_auto_peak_labels)
         self._hplc_colors = ["#4C78A8", "#F58518", "#54A24B", "#E45756", "#72B7B2", "#B279A2", "#FF9DA6", "#9D755D"]
@@ -594,7 +599,33 @@ class MainWindow(QtWidgets.QMainWindow):
         ah = QtWidgets.QHBoxLayout(); self.add_annotation_btn = QtWidgets.QPushButton("Annotate by m/z…"); self.edit_annotation_btn = QtWidgets.QPushButton("Edit selected…"); self.remove_annotation_btn = QtWidgets.QPushButton("Remove selected"); self.clear_annotations_btn = QtWidgets.QPushButton("Clear annotations")
         ah.addWidget(self.add_annotation_btn); ah.addWidget(self.edit_annotation_btn); ah.addWidget(self.remove_annotation_btn); ah.addWidget(self.clear_annotations_btn); ah.addStretch(1); annv.addLayout(ah)
         self.annotation_table = QtWidgets.QTableWidget(0,9); self.annotation_table.setHorizontalHeaderLabels(["Visible","Label","m/z","Intensity","Assignment","Notes","Show label","Marker","Color"]); self.annotation_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows); self.annotation_table.setAlternatingRowColors(True); annv.addWidget(self.annotation_table,1)
+        move_row=QtWidgets.QHBoxLayout()
+        self.drag_ms_annotations_check=QtWidgets.QCheckBox("Drag annotation text on the MS plot")
+        self.drag_ms_annotations_check.setChecked(True)
+        self.drag_ms_annotations_check.setToolTip("Left-drag a red label; peak circle and measured m/z stay fixed. Positions save in .hplcms sessions.")
+        self.reset_ms_annotation_pos_btn=QtWidgets.QPushButton("Reset selected label position")
+        move_row.addWidget(self.drag_ms_annotations_check)
+        move_row.addWidget(self.reset_ms_annotation_pos_btn)
+        move_row.addStretch(1)
+        annv.addLayout(move_row)
         av.addWidget(ann_box,1)
+        auto_box=QtWidgets.QGroupBox("Automatic m/z labels — current visible peaks")
+        auto_layout=QtWidgets.QVBoxLayout(auto_box)
+        auto_layout.addWidget(QtWidgets.QLabel("Uncheck a peak to hide its automatic label. Individual choices persist in analysis sessions."))
+        self.auto_peak_list=QtWidgets.QTableWidget(0,3)
+        self.auto_peak_list.setHorizontalHeaderLabels(["Show", "m/z", "Intensity"])
+        self.auto_peak_list.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+        self.auto_peak_list.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.auto_peak_list.setMaximumHeight(155)
+        auto_layout.addWidget(self.auto_peak_list)
+        auto_buttons=QtWidgets.QHBoxLayout()
+        self.auto_peak_show_all_btn=QtWidgets.QPushButton("Show all in view")
+        self.auto_peak_hide_all_btn=QtWidgets.QPushButton("Hide all in view")
+        auto_buttons.addWidget(self.auto_peak_show_all_btn)
+        auto_buttons.addWidget(self.auto_peak_hide_all_btn)
+        auto_buttons.addStretch(1)
+        auto_layout.addLayout(auto_buttons)
+        av.addWidget(auto_box)
         self.tabs.addTab(annotation_page,"MS peaks & annotations")
 
         # Chromatographic peak definition/annotation is channel-aware and kept
@@ -645,6 +676,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.results_table.itemSelectionChanged.connect(self._highlight_selected_oligomer); self.column_preset_combo.currentTextChanged.connect(self._apply_column_preset); self.choose_columns_btn.clicked.connect(self._choose_result_columns); self.annotate_oligo_btn.clicked.connect(self._annotate_selected_oligomers)
         self.define_peak_btn.clicked.connect(self._define_peak_by_dialog); self.annotate_defined_btn.clicked.connect(self._annotate_selected_defined_peaks); self.remove_defined_btn.clicked.connect(self._remove_selected_defined_peaks); self.clear_defined_btn.clicked.connect(self._clear_defined_peaks); self.defined_peak_table.itemChanged.connect(self._defined_peak_item_changed)
         self.add_annotation_btn.clicked.connect(self._add_annotation_by_dialog); self.edit_annotation_btn.clicked.connect(self._edit_selected_annotation); self.remove_annotation_btn.clicked.connect(self._remove_selected_annotations); self.clear_annotations_btn.clicked.connect(self._clear_annotations); self.annotation_table.itemChanged.connect(self._annotation_item_changed); self.annotation_table.cellDoubleClicked.connect(self._annotation_cell_double_clicked)
+        self.reset_ms_annotation_pos_btn.clicked.connect(self._reset_selected_ms_label_positions)
+        self.auto_peak_list.itemChanged.connect(self._auto_peak_item_changed)
+        self.auto_peak_show_all_btn.clicked.connect(lambda:self._set_all_auto_label_visibility(True))
+        self.auto_peak_hide_all_btn.clicked.connect(lambda:self._set_all_auto_label_visibility(False))
         self.chrom_define_peak_btn.clicked.connect(self._define_chrom_peak_by_dialog); self.chrom_annotate_defined_btn.clicked.connect(self._annotate_selected_chrom_peaks); self.chrom_remove_defined_btn.clicked.connect(self._remove_selected_chrom_peaks); self.chrom_clear_defined_btn.clicked.connect(self._clear_chrom_defined_peaks); self.chrom_defined_table.itemChanged.connect(self._chrom_defined_item_changed)
         self.chrom_add_annotation_btn.clicked.connect(self._add_chrom_annotation_by_dialog); self.chrom_edit_annotation_btn.clicked.connect(self._edit_selected_chrom_annotation); self.chrom_remove_annotation_btn.clicked.connect(self._remove_selected_chrom_annotations); self.chrom_clear_annotations_btn.clicked.connect(self._clear_chrom_annotations); self.chrom_annotation_table.itemChanged.connect(self._chrom_annotation_item_changed); self.chrom_annotation_table.cellDoubleClicked.connect(self._chrom_annotation_cell_double_clicked)
         self.plot.scene().sigMouseClicked.connect(self._plot_mouse_clicked)
@@ -1366,7 +1401,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _session_update_title(self):
         suffix=f" — {self._session_path.name}" if self._session_path else " — unsaved session"
-        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.3"+suffix+(" *" if self._session_dirty else ""))
+        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.4"+suffix+(" *" if self._session_dirty else ""))
 
     def _session_ui_state(self):
         ranges = None
@@ -1405,6 +1440,8 @@ class MainWindow(QtWidgets.QMainWindow):
              auto_peaks=self.auto_peak_labels_check.isChecked(),
              auto_peak_count=self.auto_peak_count_spin.value(),
              auto_peak_minimum=self.auto_peak_threshold_spin.value(),
+             hidden_auto_mz=as_json(self._hidden_auto_mz),
+             drag_ms_annotation_labels=self.drag_ms_annotations_check.isChecked(),
              oligo_n_min=self.nmin_spin.value(),oligo_n_max=self.nmax_spin.value(),
              oligo_charge=self.charge_spin.value(),oligo_tolerance=self.tolerance_spin.value(),
              oligo_tolerance_unit=self.tolerance_unit_combo.currentText(),
@@ -1519,6 +1556,8 @@ class MainWindow(QtWidgets.QMainWindow):
             if self.current_molecule is not None:self._show_molecule_summary(self.current_molecule)
             st=project.ui_state
             self._composition_state = dict(st.get("composition_state", {}))
+            self._hidden_auto_mz = from_json(st.get("hidden_auto_mz", {}))
+            self.drag_ms_annotations_check.setChecked(bool(st.get("drag_ms_annotation_labels", True)))
             self.general_display_combo.setCurrentText(st.get("general_display","Overlay selected traces"))
             self.general_normalize_combo.setCurrentText(st.get("general_normalize","None"))
             self.general_global_offset.setValue(float(st.get("general_offset",0)))
@@ -1601,6 +1640,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 pl.getViewBox().setRange(xRange=ranges[0],yRange=ranges[1],padding=0.0,disableAutoRange=True)
             tab=int(st.get("active_tab",0))
             if 0<=tab<self.tabs.count():self.tabs.setCurrentIndex(tab)
+            self._redraw_auto_peak_labels()
             self._session_temporary=project.extraction_directory
             if old_temp:old_temp.cleanup()
         finally:self._session_restoring=False
@@ -2112,7 +2152,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.view_box.xy_wheel_zoom=False
         if self.overlay_active:return self._draw_overlay(reset_view=reset_view)
         self.plot_stack.setCurrentWidget(self.plot)
-        if self.spectrum is None:self.plot.clear();self._spectrum_curve=None;self._highlight_line=None;return
+        if self.spectrum is None:
+            self.plot.clear();self._spectrum_curve=None;self._highlight_line=None
+            self._refresh_auto_peak_list([])
+            return
         previous=self.view_box.viewRange() if not reset_view and self._spectrum_curve is not None else None
         self._clear_plot_legend(); self.plot.clear(); self._spectrum_curve=None; self._highlight_line=None; self._annotation_graphics.clear();self._annotation_callout_stems.clear();self._defined_peak_graphics.clear(); self._rt_region_item=None
         y=self._display_y(); x_disp,y_disp=minmax_decimate(self.spectrum.mz,y,max_points=20000)
@@ -2218,29 +2261,79 @@ class MainWindow(QtWidgets.QMainWindow):
         if hasattr(self,"_auto_peak_timer"):
             self._auto_peak_timer.start()
 
+    def _auto_peak_selection(self):
+        """Use the same candidates in the plot, UI and export."""
+        if self.data_mode!="MS" or self.overlay_active or self.spectrum is None:
+            return []
+        xr=self.view_box.viewRange()[0]
+        return strongest_local_peaks(
+            self.spectrum.mz,self.spectrum.intensity,x_min=xr[0],x_max=xr[1],
+            top_n=self.auto_peak_count_spin.value(),
+            min_relative_pct=self.auto_peak_threshold_spin.value())
+
+    def _is_auto_label_hidden(self, mz):
+        return is_hidden(self._hidden_auto_mz,self._current_annotation_source(),mz)
+
+    def _refresh_auto_peak_list(self, candidates):
+        self._auto_peak_candidates=list(candidates)
+        table=self.auto_peak_list
+        table.blockSignals(True)
+        try:
+            table.setRowCount(len(candidates))
+            for row,(mz,intensity) in enumerate(sorted(candidates,key=lambda a:a[0])):
+                toggle=QtWidgets.QTableWidgetItem()
+                toggle.setFlags(QtCore.Qt.ItemFlag.ItemIsEnabled | QtCore.Qt.ItemFlag.ItemIsSelectable | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
+                toggle.setCheckState(QtCore.Qt.CheckState.Unchecked if self._is_auto_label_hidden(mz) else QtCore.Qt.CheckState.Checked)
+                toggle.setData(QtCore.Qt.ItemDataRole.UserRole,mz_token(mz))
+                table.setItem(row,0,toggle)
+                table.setItem(row,1,QtWidgets.QTableWidgetItem(f"{mz:.4f}"))
+                table.setItem(row,2,QtWidgets.QTableWidgetItem(f"{intensity:.6g}"))
+            table.resizeColumnsToContents()
+        finally:
+            table.blockSignals(False)
+
+    def _auto_peak_item_changed(self,item):
+        if item.column()!=0:return
+        mz=item.data(QtCore.Qt.ItemDataRole.UserRole)
+        if mz is None:return
+        set_hidden(self._hidden_auto_mz,self._current_annotation_source(),float(mz),
+                   item.checkState()!=QtCore.Qt.CheckState.Checked)
+        self._mark_session_dirty()
+        self._redraw_auto_peak_labels()
+
+    def _set_all_auto_label_visibility(self,show: bool):
+        if not self._auto_peak_candidates:return
+        for mz,_ in self._auto_peak_candidates:
+            set_hidden(self._hidden_auto_mz,self._current_annotation_source(),mz,not show)
+        self._mark_session_dirty()
+        self._redraw_auto_peak_labels()
+
     def _redraw_auto_peak_labels(self,*_args):
         self._clear_auto_peak_labels()
-        if self.data_mode!="MS" or self.overlay_active or self.spectrum is None:return
-        if not getattr(self,"auto_peak_labels_check",None) or not self.auto_peak_labels_check.isChecked():
+        candidates=self._auto_peak_selection()
+        self._refresh_auto_peak_list(candidates)
+        if not self.auto_peak_labels_check.isChecked():
             self._layout_ms_labels()
             return
         try:
-            xr=self.view_box.viewRange()[0]; y_raw=self.spectrum.intensity
-            peaks=strongest_local_peaks(self.spectrum.mz,y_raw,x_min=xr[0],x_max=xr[1],top_n=self.auto_peak_count_spin.value(),min_relative_pct=self.auto_peak_threshold_spin.value())
-            if not peaks:
-                self._layout_ms_labels()
-                return
-            # Do not duplicate persistent user annotations in the automatic label layer.
-            persistent=[a.mz for a in self.annotations if a.source_key==self._current_annotation_source() and a.visible and a.label_visible]
-            avoid=max((xr[1]-xr[0])*0.008,1e-6);peaks=[p for p in peaks if not any(abs(p[0]-m)<avoid for m in persistent)]
-            yr=self.view_box.viewRange()[1]; span=max(float(yr[1]-yr[0]),1e-12)
-            for mz,inten in peaks:
+            # The list is the source of truth; never silently reposition a
+            # user annotation or negate a user's explicit hide selection.
+            persistent=[a.mz for a in self.annotations
+                        if a.source_key==self._current_annotation_source()
+                        and a.visible and a.label_visible]
+            for mz,inten in candidates:
+                if self._is_auto_label_hidden(mz):continue
+                if any(abs(float(mz)-float(other))<1e-4 for other in persistent):
+                    continue
                 y=float(np.log10(max(inten,1.0))) if self.plot_settings.log_y else float(inten)
-                text=pg.TextItem(f"{mz:.4f}",color=QtGui.QColor("#444444"),anchor=(0.5,1.05))
-                text.setPos(mz,y);text._lcms_peak=(float(mz),float(y));text.setZValue(30);self.plot.addItem(text, ignoreBounds=True);self._auto_peak_labels.append(text)
+                text=pg.TextItem(f"{mz:.4f}",color=QtGui.QColor("#444444"),anchor=(0.5,1))
+                text.setPos(float(mz),y)
+                text._lcms_peak=(float(mz),float(y))
+                text.setZValue(30)
+                self.plot.addItem(text,ignoreBounds=True)
+                self._auto_peak_labels.append(text)
             self._layout_ms_labels()
-        except Exception:
-            # Automatic m/z labels are display-only and should never interrupt analysis.
+        except (RuntimeError, ValueError, TypeError, AttributeError):
             self._clear_auto_peak_labels()
 
     @staticmethod
@@ -2250,137 +2343,104 @@ class MainWindow(QtWidgets.QMainWindow):
         return float(view_box.mapSceneToView(
             QtCore.QPointF(point.x(), point.y() - float(above_pixels))).y())
 
-    def _update_ms_callout_stem(self, ann, apex_display_y: float,
-                                label_anchor_y: float | None = None):
-        """Link the ring to its measured apex and, if needed, to its label.
+    def _update_ms_annotation_leader(self, ann):
+        """Connect real peak to ring and ring to draggable text in scene coords.
 
-        Qt coordinates are the current view's scene pixels, converted to data
-        Y without changing x=m/z. NaNs split the two segments to avoid drawing
-        a distracting line THROUGH the ring's hollow center.
+        Scene pixel conversion keeps the leader short across zoom and export;
+        the label may be moved freely in X/Y without changing the measured peak.
         """
-        from lcms_toolkit.plotting.annotation_callouts import ring_segment_offsets
         stem=self._annotation_callout_stems.get(ann.annotation_id)
         if stem is None:return
-        upper_edge,lower_edge=ring_segment_offsets()
-        a=float(ann.mz); ap=float(apex_display_y)
-        lower=self._ms_offset_y(self.view_box,a,ap,lower_edge)
-        xs=[a,a];ys=[ap,lower]
-        if label_anchor_y is not None:
-            # Draw only up to the label's bottom (minus two screen pixels).
-            # Do not cross the ring itself, or draw stems for manually edited
-            # text positions: the user's position is authoritative.
-            top=self._ms_offset_y(self.view_box,a,ap,upper_edge)
-            target=self._ms_offset_y(self.view_box,a,float(label_anchor_y),-2.0)
-            scene_top=self.view_box.mapViewToScene(QtCore.QPointF(a,top)).y()
-            scene_target=self.view_box.mapViewToScene(QtCore.QPointF(a,target)).y()
-            if scene_target < scene_top-1.0:
-                xs += [float('nan'),a,a];ys += [float('nan'),top,target]
+        from lcms_toolkit.plotting.annotation_callouts import RING_LIFT_PX,RING_RADIUS_PX
+        vb=self.view_box
+        y=float(np.log10(max(ann.intensity,1.0))) if self.plot_settings.log_y else float(ann.intensity)
+        peak=vb.mapViewToScene(QtCore.QPointF(float(ann.mz),y))
+        ring=QtCore.QPointF(float(peak.x()),float(peak.y())-RING_LIFT_PX)
+        # The ring interior is not crossed by a leader.
+        segments=[]
+        if ann.marker=="circle":
+            segments.append((peak,QtCore.QPointF(ring.x(),ring.y()+RING_RADIUS_PX+1)))
+        item=self._annotation_graphics.get(ann.annotation_id,(None,None))[1]
+        if item is not None and item.isVisible():
+            bbox=item.sceneBoundingRect()
+            if bbox.isValid() and bbox.width()>0 and bbox.height()>0:
+                origin=ring if ann.marker=="circle" else peak
+                dest=QtCore.QPointF(max(bbox.left(),min(origin.x(),bbox.right())),
+                                     max(bbox.top(),min(origin.y(),bbox.bottom())))
+                # A manually dragged label requires an explicit pointer, not
+                # another unlabeled circle floating over an unrelated peak.
+                dx=float(dest.x()-origin.x());dy=float(dest.y()-origin.y())
+                distance=float(np.hypot(dx,dy))
+                gap=RING_RADIUS_PX+1 if ann.marker=="circle" else 2.0
+                if distance>gap+2:
+                    start=QtCore.QPointF(origin.x()+dx*gap/distance,origin.y()+dy*gap/distance)
+                    segments.append((start,dest))
+        xs=[];ys=[]
+        for first,last in segments:
+            if xs:xs.append(float('nan'));ys.append(float('nan'))
+            for scene_point in (first,last):
+                p=vb.mapSceneToView(scene_point)
+                xs.append(float(p.x()));ys.append(float(p.y()))
         stem.setData(x=xs,y=ys,connect="finite")
 
     def _layout_ms_labels(self):
-        """Keep MS annotations attached to their actual peak in screen geometry.
+        """Only default positions track peaks. Explicitly dragged labels never move.
 
-        A ring is lifted above each annotated apex and has a thin, visibly
-        connected stem. Automatic numeric labels are kept close or hidden,
-        not moved to far-away peaks. A manually positioned label is untouched.
-        All positions are display-only and recalculated after any zoom.
+        Automatic labels may be suppressed independently in the peak list;
+        there is no algorithm that moves the annotation to a different m/z.
         """
-        from lcms_toolkit.plotting.label_layout import Box, place_vertical_label
-        if self.data_mode != "MS" or self.overlay_active or self.spectrum is None:
-            return
-        try:
-            vb = self.view_box
-            rect = vb.sceneBoundingRect()
-            bounds = Box(float(rect.left()+3), float(rect.top()+3),
-                         max(1.,float(rect.width()-6)), max(1.,float(rect.height()-6)))
-            if bounds.width < 30 or bounds.height < 30:
-                return
-            xr = vb.viewRange()[0]
-            peaks = strongest_local_peaks(
-                self.spectrum.mz,self.spectrum.intensity,x_min=xr[0],x_max=xr[1],
-                top_n=65,min_relative_pct=2.0)
-            obstacles=[]
-            for mz,inten in peaks:
-                y=float(np.log10(max(inten,1.0))) if self.plot_settings.log_y else float(inten)
-                point=vb.mapViewToScene(QtCore.QPointF(float(mz),y))
-                if np.isfinite(point.x()) and np.isfinite(point.y()) and bounds.top <= point.y() <= bounds.bottom:
-                    obstacles.append(Box(float(point.x())-1.4,float(point.y()),2.8,
-                                         max(1.,bounds.bottom-float(point.y()))))
-            occupied=[]
-            moving=[]
-            key=self._current_annotation_source()
-            for ann in self.annotations:
-                marker,item=self._annotation_graphics.get(ann.annotation_id,(None,None))
-                if ann.source_key!=key or not ann.visible:
-                    continue
-                y=float(np.log10(max(ann.intensity,1.0))) if self.plot_settings.log_y else float(ann.intensity)
-                # Reposition the ring after X *or Y* zoom, in pixel units.
-                if ann.marker=="circle" and marker is not None:
-                    from lcms_toolkit.plotting.annotation_callouts import RING_LIFT_PX, ring_segment_offsets
-                    marker_y=self._ms_offset_y(vb,float(ann.mz),y,RING_LIFT_PX)
-                    marker.setData(x=[ann.mz],y=[marker_y])
-                    ring=marker.sceneBoundingRect()
-                    occupied.append(Box(ring.left(),ring.top(),ring.width(),ring.height()))
-                    # The lower stem visibly connects the offset ring to the
-                    # REAL apex. It is updated together with labels on zoom.
-                    self._update_ms_callout_stem(ann, y, label_anchor_y=None)
-                if item is None or not ann.label_visible:
-                    continue
-                if ann.label_x is not None or ann.label_y is not None:
-                    item.show()
-                    box=item.sceneBoundingRect()
-                    occupied.append(Box(box.left(),box.top(),box.width(),box.height()))
-                else:
-                    moving.append((item,float(ann.mz),y,True,ann.marker=="circle"))
-            for item in sorted(self._auto_peak_labels,
-                               key=lambda t:-float(getattr(t,"_lcms_peak",(0,0))[1])):
-                x,y=getattr(item,"_lcms_peak",(float(item.pos().x()),float(item.pos().y())))
-                moving.append((item,float(x),float(y),False,False))
-            for item,x,y,manual,has_circle in moving:
-                if not (np.isfinite(x) and np.isfinite(y)):
-                    continue
-                item.show()
-                # Reset to the exact measured peak *before* measuring the text.
-                item.setPos(x,y)
-                native=item.sceneBoundingRect()
-                w=max(2.,float(native.width()))
-                h=max(2.,float(native.height()))
-                anchor=vb.mapViewToScene(QtCore.QPointF(x,y))
-                # Manual labels start immediately above their callout ring.
-                # They must NOT be sent far away by unrelated strong-peak
-                # strokes; the thin stem keeps the annotated peak identifiable.
-                from lcms_toolkit.plotting.annotation_callouts import annotation_label_gap
-                gap=annotation_label_gap() if manual and has_circle else (8.0 if manual else 6.0)
-                target=place_vertical_label(float(anchor.x()),float(anchor.y()),
-                    w,h,bounds,occupied,() if manual else obstacles,gap=gap,
-                    max_levels=(5 if manual else 1))
-                if target is None:
-                    if not manual:
-                        item.hide()
-                    else:
-                        # Preserve user annotations even near the plot's top.
-                        # Clamp vertically; never silently move their m/z.
-                        fallback_top=max(bounds.top,min(bounds.bottom-h,
-                                float(anchor.y())-gap-h))
-                        target=Box(float(anchor.x())-w/2,fallback_top,w,h)
-                # Only move the Y value. Never change the annotated m/z X.
-                shift=target.top-float(native.top())
-                start_scene=vb.mapViewToScene(QtCore.QPointF(x,y))
-                new_scene=QtCore.QPointF(float(start_scene.x()),float(start_scene.y()+shift))
-                item.setPos(x,float(vb.mapSceneToView(new_scene).y()))
-                occupied.append(target)
-                # Bridge the gap from the ring to its shifted text. Otherwise
-                # a vertical collision adjustment produces floating labels.
-                if manual and has_circle:
-                    annotation=next((a for a in self.annotations if a.source_key==key and
-                              a.visible and a.marker=="circle" and
-                              abs(float(a.mz)-x)<1e-8),None)
-                    if annotation is not None:
-                        self._update_ms_callout_stem(annotation,y,
-                                                     label_anchor_y=float(item.pos().y()))
-        except (RuntimeError, ValueError, AttributeError, TypeError):
-            # Qt may temporarily be resizing the scene during a zoom.
-            return
+        if self.data_mode!="MS" or self.overlay_active or self.spectrum is None:return
+        from lcms_toolkit.plotting.annotation_callouts import RING_LIFT_PX,RING_RADIUS_PX,TEXT_GAP_PX
+        vb=self.view_box
+        key=self._current_annotation_source()
+        for ann in self.annotations:
+            if ann.source_key!=key or not ann.visible:continue
+            marker,text=self._annotation_graphics.get(ann.annotation_id,(None,None))
+            y=float(np.log10(max(ann.intensity,1.0))) if self.plot_settings.log_y else float(ann.intensity)
+            if ann.marker=="circle" and marker is not None:
+                marker_y=self._ms_offset_y(vb,ann.mz,y,RING_LIFT_PX)
+                marker.setData(x=[ann.mz],y=[marker_y])
+            if text is not None:
+                if ann.label_x is None or ann.label_y is None:
+                    auto_y=self._ms_offset_y(vb,ann.mz,y,
+                                                RING_LIFT_PX+RING_RADIUS_PX+TEXT_GAP_PX+2
+                                                if ann.marker=="circle" else 10.0)
+                    text.setPos(float(ann.mz) if ann.label_x is None else float(ann.label_x),
+                                auto_y if ann.label_y is None else float(ann.label_y))
+                # Explicit label coordinates are NEVER changed by the layout.
+            self._update_ms_annotation_leader(ann)
+        for label in self._auto_peak_labels:
+            mz,y=label._lcms_peak
+            label.setPos(mz,self._ms_offset_y(vb,mz,y,8.0))
+            # This layer is entirely controlled by Show/Hide checkboxes.
+            # No implicit overlap algorithm may silently override Show.
+            label.show()
+
+    def _select_ms_annotation_item(self, annotation_id):
+        for row in range(self.annotation_table.rowCount()):
+            item=self.annotation_table.item(row,0)
+            if item is not None and item.data(QtCore.Qt.ItemDataRole.UserRole)==annotation_id:
+                self.annotation_table.selectRow(row)
+                break
+
+    def _annotation_label_dragged(self, annotation_id, x, y, finished=False):
+        ann=next((a for a in self.annotations if a.annotation_id==annotation_id),None)
+        if ann is None:return
+        ann.label_x=float(x);ann.label_y=float(y)
+        self._update_ms_annotation_leader(ann)
+        if finished:
+            self._mark_session_dirty()
+            self.statusBar().showMessage(f"Moved label for m/z {ann.mz:.4f}. Save session to keep its position.",7500)
+
+    def _reset_selected_ms_label_positions(self):
+        rows=sorted({idx.row() for idx in self.annotation_table.selectionModel().selectedRows()})
+        if not rows:return
+        for row in rows:
+            ann=self._annotation_for_row(row)
+            if ann is None:continue
+            ann.label_x=None;ann.label_y=None
+        self._layout_ms_labels()
+        self._mark_session_dirty()
 
     def _resolve_regular_molecule(self):
         idx=self.input_mode_combo.currentIndex()
@@ -2695,19 +2755,24 @@ class MainWindow(QtWidgets.QMainWindow):
                 marker_item=pg.ScatterPlotItem([ann.mz],[marker_y],size=11,
                     pen=pg.mkPen(ann.color,width=1.8),brush=pg.mkBrush(None),symbol="o")
                 marker_item.setZValue(25);self.plot.addItem(marker_item,ignoreBounds=True)
-                # A visible connection distinguishes a peak callout from an
-                # unrelated floating circular annotation. It does not alter
-                # the underlying spectrum or its plotted opacity.
-                stem=pg.PlotCurveItem(pen=pg.mkPen(QtGui.QColor(ann.color),width=1.0))
-                stem.setZValue(24);self.plot.addItem(stem,ignoreBounds=True)
-                self._annotation_callout_stems[ann.annotation_id]=stem
             text=None
             if ann.label_visible:
                 y=ann.intensity
                 if self.plot_settings.log_y:y=float(np.log10(max(y,1.0)))
                 x_pos=ann.mz if ann.label_x is None else ann.label_x;y_pos=y if ann.label_y is None else ann.label_y
-                text=pg.TextItem(annotation_label(ann),color=ann.color,anchor=(0.5,1));text.setPos(x_pos,y_pos);text.setZValue(35);self.plot.addItem(text,ignoreBounds=True)
+                text=DraggableMSLabel(annotation_label(ann),color=ann.color,anchor=(0.5,1),
+                    view_box=self.view_box,
+                    moved=lambda x,y,done,aid=ann.annotation_id:self._annotation_label_dragged(aid,x,y,done),
+                    enabled=lambda:self.drag_ms_annotations_check.isChecked(),
+                    selected=lambda aid=ann.annotation_id:self._select_ms_annotation_item(aid))
+                text.setPos(x_pos,y_pos);self.plot.addItem(text,ignoreBounds=True)
             self._annotation_graphics[ann.annotation_id]=(marker_item,text)
+            # A movable text layer must remain linked even when its marker is
+            # a vertical line or hidden, not just when it uses a circle.
+            if ann.label_visible and ann.marker in {"circle","line","none"}:
+                stem=pg.PlotCurveItem(pen=pg.mkPen(QtGui.QColor(ann.color),width=1.0))
+                stem.setZValue(24);self.plot.addItem(stem,ignoreBounds=True)
+                self._annotation_callout_stems[ann.annotation_id]=stem
         self._schedule_auto_peak_labels()
 
     # ---------- Chromatographic peak annotations ----------
@@ -3344,10 +3409,14 @@ class MainWindow(QtWidgets.QMainWindow):
                                     artist._lcms_has_circle=(ann.marker=="circle")
                                     ms_layout.append((artist,ann.mz,peak_y,False,True))
                                 else:
-                                    artist=ax.text(ann.mz if ann.label_x is None else ann.label_x,
-                                        peak_y if ann.label_y is None else ann.label_y,
-                                        annotation_label(ann),fontsize=max(7,ps.font_size-2),
-                                        color=ann.color,rotation=0,ha="center",va="bottom",zorder=12)
+                                    artist=ax.annotate(annotation_label(ann),
+                                        xy=(ann.mz,peak_y),
+                                        xytext=(ann.mz if ann.label_x is None else ann.label_x,
+                                                peak_y if ann.label_y is None else ann.label_y),
+                                        textcoords="data",fontsize=max(7,ps.font_size-2),
+                                        color=ann.color,rotation=0,ha="center",va="bottom",zorder=12,
+                                        arrowprops={"arrowstyle":"-","color":ann.color,
+                                                    "lw":0.8,"shrinkA":4,"shrinkB":4})
                                     ms_layout.append((artist,ann.mz,peak_y,True))
                         manual_positions=[ann.mz for ann in self.annotations if ann.source_key==key and ann.visible and ann.label_visible]
                         xlims=ax.get_xlim();avoid=max((xlims[1]-xlims[0])*.008,1e-6)
@@ -3357,10 +3426,14 @@ class MainWindow(QtWidgets.QMainWindow):
                                     top_n=self.auto_peak_count_spin.value(),
                                     min_relative_pct=self.auto_peak_threshold_spin.value()):
                                 if any(abs(mz-other)<avoid for other in manual_positions):continue
+                                if self._is_auto_label_hidden(mz):continue
                                 artist=ax.annotate(f"{mz:.4f}",xy=(mz,max(inten,1e-12)),xytext=(0,8),
                                     textcoords="offset pixels",rotation=0,ha="center",va="bottom",
                                     fontsize=max(6,ps.font_size-3),color="#444444",zorder=11)
-                                ms_layout.append((artist,mz,max(inten,1e-12),False,False))
+                                # User controls auto-label visibility from
+                                # the MS annotations list; don't silently hide
+                                # a checked label during publication export.
+                                ms_layout.append((artist,mz,max(inten,1e-12),True,False))
                         ax._lcms_ms_labels=ms_layout
                         ax._lcms_peak_obstacles=strongest_local_peaks(
                             self.spectrum.mz,self.spectrum.intensity,

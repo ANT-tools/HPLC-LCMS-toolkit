@@ -1,3 +1,5 @@
+**v6.1.4 development candidate:** MS annotation text can be freely dragged like an independent plot layer; individual automatic peak labels can be hidden or shown and retained in `.hplcms` sessions. See `V614_DRAGGABLE_MS_LABELS.md`.
+
 > **Development v6.1.3:** MS annotation callouts now connect each hollow circle to its measured peak and keep red labels close to their markers. No axis changes. See [V613_ANNOTATION_CALLOUT_FIX.md](V613_ANNOTATION_CALLOUT_FIX.md).
 > Keep your working v6.1.2 copy until the Windows Qt test passes.
 

@@ -1,3 +1,9 @@
+## v6.1.4 — manual MS annotation layer and auto-label visibility
+- Free drag of red MS annotation text; ring remains at original measured peak, dynamic connector follows.
+- Per-peak m/z auto-label show/hide list, bulk controls and session persistence.
+- Matplotlib export respects user-hidden auto labels and explicit dragged text locations.
+- No scientific signal modifications.
+
 ## v6.1.3 — annotation-only callout repair
 
 - Qt MS annotation circles are connected to their real peak tips by a thin leader, even during zoom.
