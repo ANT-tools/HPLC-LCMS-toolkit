@@ -1,3 +1,15 @@
+## v6.1.5 — compact annotation workspace and OligoHunter labels
+
+- MS annotation panel now provides separate **Manual annotations**, **Automatic m/z labels**, and **Defined peaks** sub-tabs, so tables no longer compete vertically for space.
+- **Hide details / Show details** enlarges the Qt spectrum without closing the underlying analysis. The panel visibility, annotation sub-tab, and marker default are saved in `.hplcms` sessions.
+- A per-run **marker style** toolbar applies Circle, Vertical line, or None to selected annotations or all annotations of the active MS run; different injections are not modified. The chosen style is also used for new annotations.
+- Display-only OligoHunter peak labels use three-letter amino-acid codes with true Unicode subscripts (Ala₂, Ala₆, Gly₁₀) for known amino acids. Calculated masses and raw search-target names/CSV exports are unchanged.
+- Hovering over a **closed** dropdown no longer changes its selection with the mouse wheel; scrolling can reach the enclosing scroll panel. Open dropdowns still support wheel navigation.
+- No scientific processing formulas, evidence thresholds, input files, or existing sessions were changed.
+- Windows/PySide6 interaction must be checked using the included Qt smoke test; Linux automated tests alone do not validate the live GUI.
+
+**v6.1.5 development candidate:** All MS controls remain in place; the lower workspace is reorganized into dedicated sub-tabs, hovering a closed dropdown no longer changes its setting, OligoHunter annotation labels use Ala₂-style subscripts, and marker styles can be applied to a whole run. See `V615_UI_ANNOTATIONS_GUIDE.md`.
+
 **v6.1.4 development candidate:** MS annotation text can be freely dragged like an independent plot layer; individual automatic peak labels can be hidden or shown and retained in `.hplcms` sessions. See `V614_DRAGGABLE_MS_LABELS.md`.
 
 > **Development v6.1.3:** MS annotation callouts now connect each hollow circle to its measured peak and keep red labels close to their markers. No axis changes. See [V613_ANNOTATION_CALLOUT_FIX.md](V613_ANNOTATION_CALLOUT_FIX.md).

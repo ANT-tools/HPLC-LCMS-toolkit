@@ -9,6 +9,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 import pyqtgraph as pg
 from lcms_toolkit.gui.ms_annotation_layer import DraggableMSLabel
 from lcms_toolkit.plotting.ms_label_state import mz_token, is_hidden, set_hidden, as_json, from_json
+from lcms_toolkit.plotting.annotation_presentation import oligomer_display_label, apply_marker_style
 
 from lcms_toolkit.io.agilent_sequence import cleanup_sequence
 from lcms_toolkit.io.unified import load_agilent_run, load_agilent_chromatography_for_injection
@@ -65,6 +66,20 @@ def _set_graphics_widget_background(widget, color):
         widget.setBackgroundBrush(pg.mkBrush(color))
     except Exception:
         pass
+
+
+class ScrollSafeComboBox(QtWidgets.QComboBox):
+    """Hovering over a closed combo must scroll its enclosing panel, not change data.
+
+    An *open* dropdown still supports normal wheel navigation. Keyboard arrows
+    and explicit clicks on the combo remain fully functional.
+    """
+
+    def wheelEvent(self, event):
+        if self.view().isVisible():
+            super().wheelEvent(event)
+        else:
+            event.ignore()  # Qt propagates ignored wheel events to the scroll area.
 
 
 class ControlledAxisItem(pg.AxisItem):
@@ -258,7 +273,7 @@ class ChemDrawSelectionDialog(QtWidgets.QDialog):
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.4")
+        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.5")
         self.resize(1500, 900)
 
         self.sequence = None
@@ -354,14 +369,14 @@ class MainWindow(QtWidgets.QMainWindow):
 
         lyt.addWidget(QtWidgets.QLabel("Runs / injections"))
         self.injection_list = QtWidgets.QListWidget(); self.injection_list.setMinimumHeight(115); lyt.addWidget(self.injection_list)
-        self.signal_view_combo = QtWidgets.QComboBox()
+        self.signal_view_combo = ScrollSafeComboBox()
         self.signal_view_combo.setToolTip("Switch between signal families available in the selected injection")
         lyt.addWidget(QtWidgets.QLabel("View")); lyt.addWidget(self.signal_view_combo)
 
         self.ms_controls = QtWidgets.QWidget()
         form = QtWidgets.QFormLayout(self.ms_controls); form.setContentsMargins(0,0,0,0)
-        self.polarity_combo = QtWidgets.QComboBox(); self.polarity_combo.addItems(["positive", "negative"])
-        self.aggregate_combo = QtWidgets.QComboBox(); self.aggregate_combo.addItems(["mean", "sum", "median", "max"])
+        self.polarity_combo = ScrollSafeComboBox(); self.polarity_combo.addItems(["positive", "negative"])
+        self.aggregate_combo = ScrollSafeComboBox(); self.aggregate_combo.addItems(["mean", "sum", "median", "max"])
         form.addRow("Polarity", self.polarity_combo); form.addRow("Aggregate scans", self.aggregate_combo)
         self.auto_peak_labels_check = QtWidgets.QCheckBox("Auto-label strong m/z peaks"); self.auto_peak_labels_check.setChecked(True)
         self.auto_peak_count_spin = QtWidgets.QSpinBox(); self.auto_peak_count_spin.setRange(1,50); self.auto_peak_count_spin.setValue(12)
@@ -375,17 +390,17 @@ class MainWindow(QtWidgets.QMainWindow):
         lyt.addWidget(self.ms_controls)
 
         self.hplc_controls = QtWidgets.QWidget(); hf = QtWidgets.QFormLayout(self.hplc_controls); hf.setContentsMargins(0,0,0,0)
-        self.hplc_detector_combo = QtWidgets.QComboBox()
-        self.hplc_channel_combo = QtWidgets.QComboBox()
+        self.hplc_detector_combo = ScrollSafeComboBox()
+        self.hplc_channel_combo = ScrollSafeComboBox()
         self.hplc_trace_list = QtWidgets.QListWidget(); self.hplc_trace_list.setMinimumHeight(95)
         self.hplc_trace_list.setToolTip("Check multiple detector channels. By default each selected trace gets its own synchronized plot.")
-        self.hplc_display_combo = QtWidgets.QComboBox(); self.hplc_display_combo.addItems(["Separate synchronized plots", "Overlay selected traces"])
+        self.hplc_display_combo = ScrollSafeComboBox(); self.hplc_display_combo.addItems(["Separate synchronized plots", "Overlay selected traces"])
         hf.addRow("Active detector", self.hplc_detector_combo); hf.addRow("Active channel", self.hplc_channel_combo); hf.addRow("Multiple-channel view", self.hplc_display_combo); hf.addRow("Visible traces", self.hplc_trace_list)
 
         self.region_controls = QtWidgets.QGroupBox("LC-MS retention-time selection"); rg = QtWidgets.QGridLayout(self.region_controls)
         self.region_select_btn = QtWidgets.QPushButton("Drag RT region on plot"); self.region_select_btn.setCheckable(True)
         self.region_label = QtWidgets.QLabel("No RT region selected")
-        self.region_polarity_combo = QtWidgets.QComboBox(); self.region_aggregate_combo = QtWidgets.QComboBox(); self.region_aggregate_combo.addItems(["mean","sum","median","max"])
+        self.region_polarity_combo = ScrollSafeComboBox(); self.region_aggregate_combo = ScrollSafeComboBox(); self.region_aggregate_combo.addItems(["mean","sum","median","max"])
         self.region_show_ms_btn = QtWidgets.QPushButton("Show MS from region"); self.region_clear_btn = QtWidgets.QPushButton("Clear region")
         rg.addWidget(self.region_select_btn,0,0,1,2); rg.addWidget(self.region_label,1,0,1,2)
         rg.addWidget(QtWidgets.QLabel("MS polarity"),2,0); rg.addWidget(self.region_polarity_combo,2,1)
@@ -399,9 +414,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.general_controls = QtWidgets.QGroupBox("General plotting")
         gv = QtWidgets.QVBoxLayout(self.general_controls)
         gf = QtWidgets.QFormLayout()
-        self.general_dataset_combo = QtWidgets.QComboBox(); self.general_x_combo = QtWidgets.QComboBox()
-        self.general_display_combo = QtWidgets.QComboBox(); self.general_display_combo.addItems(["Overlay selected traces", "Separate synchronized plots"])
-        self.general_normalize_combo = QtWidgets.QComboBox(); self.general_normalize_combo.addItems(["None", "Maximum to 100%", "Area to 1"])
+        self.general_dataset_combo = ScrollSafeComboBox(); self.general_x_combo = ScrollSafeComboBox()
+        self.general_display_combo = ScrollSafeComboBox(); self.general_display_combo.addItems(["Overlay selected traces", "Separate synchronized plots"])
+        self.general_normalize_combo = ScrollSafeComboBox(); self.general_normalize_combo.addItems(["None", "Maximum to 100%", "Area to 1"])
         self.general_global_offset = QtWidgets.QDoubleSpinBox(); self.general_global_offset.setRange(-1e12,1e12); self.general_global_offset.setDecimals(4); self.general_global_offset.setValue(0.0)
         gf.addRow("Dataset", self.general_dataset_combo); gf.addRow("X column", self.general_x_combo); gf.addRow("Display", self.general_display_combo); gf.addRow("Display normalization", self.general_normalize_combo); gf.addRow("Stack offset", self.general_global_offset)
         gv.addLayout(gf)
@@ -410,8 +425,8 @@ class MainWindow(QtWidgets.QMainWindow):
         gbuttons.addWidget(self.general_add_y_btn);gbuttons.addWidget(self.general_edit_trace_btn);gbuttons.addWidget(self.general_error_btn);gbuttons.addWidget(self.general_remove_trace_btn);gbuttons.addWidget(self.general_clear_btn);gv.addLayout(gbuttons)
         gv.addWidget(QtWidgets.QLabel("Plot traces / derived traces")); self.general_trace_list=QtWidgets.QListWidget(); self.general_trace_list.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection); self.general_trace_list.setMinimumHeight(95); gv.addWidget(self.general_trace_list)
         gp=QtWidgets.QGroupBox("Non-destructive processing"); gpf=QtWidgets.QFormLayout(gp)
-        self.general_reference_combo=QtWidgets.QComboBox(); self.general_subtract_btn=QtWidgets.QPushButton("Subtract reference from selected")
-        self.general_smooth_combo=QtWidgets.QComboBox(); self.general_smooth_combo.addItems(["Savitzky–Golay","Moving average","Gaussian"])
+        self.general_reference_combo=ScrollSafeComboBox(); self.general_subtract_btn=QtWidgets.QPushButton("Subtract reference from selected")
+        self.general_smooth_combo=ScrollSafeComboBox(); self.general_smooth_combo.addItems(["Savitzky–Golay","Moving average","Gaussian"])
         self.general_smooth_window=QtWidgets.QSpinBox(); self.general_smooth_window.setRange(3,1001); self.general_smooth_window.setSingleStep(2); self.general_smooth_window.setValue(9)
         self.general_smooth_poly=QtWidgets.QSpinBox(); self.general_smooth_poly.setRange(1,9); self.general_smooth_poly.setValue(3)
         self.general_smooth_btn=QtWidgets.QPushButton("Smooth selected")
@@ -419,7 +434,7 @@ class MainWindow(QtWidgets.QMainWindow):
         gv.addWidget(gp)
         rb = QtWidgets.QGroupBox("Baseline correction (Raman / generic XY)")
         rbf = QtWidgets.QFormLayout(rb)
-        self.general_baseline_method = QtWidgets.QComboBox()
+        self.general_baseline_method = ScrollSafeComboBox()
         self.general_baseline_method.addItems(["AsLS", "Rolling percentile"])
         self.general_baseline_loglam = QtWidgets.QDoubleSpinBox(); self.general_baseline_loglam.setRange(1, 12); self.general_baseline_loglam.setSingleStep(.5); self.general_baseline_loglam.setDecimals(1); self.general_baseline_loglam.setValue(5.0)
         self.general_baseline_p = QtWidgets.QDoubleSpinBox(); self.general_baseline_p.setRange(.001, .49); self.general_baseline_p.setDecimals(3); self.general_baseline_p.setSingleStep(.005); self.general_baseline_p.setValue(.01)
@@ -446,7 +461,7 @@ class MainWindow(QtWidgets.QMainWindow):
         oligo_box = self.oligo_box
         oligo_layout = QtWidgets.QVBoxLayout(oligo_box)
         mode_form = QtWidgets.QFormLayout()
-        self.input_mode_combo = QtWidgets.QComboBox()
+        self.input_mode_combo = ScrollSafeComboBox()
         self.input_mode_combo.addItems([
             "Manual mass", "Molecular formula", "Amino acid library", "Amino-acid sequence", "ChemDraw structure", "Mixed AA compositions"
         ])
@@ -468,12 +483,12 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # Amino acid
         aa_w = QtWidgets.QWidget(); f = QtWidgets.QFormLayout(aa_w); f.setContentsMargins(0,0,0,0)
-        self.aa_combo = QtWidgets.QComboBox(); self.add_custom_aa_btn = QtWidgets.QPushButton("Add custom amino acid…")
+        self.aa_combo = ScrollSafeComboBox(); self.add_custom_aa_btn = QtWidgets.QPushButton("Add custom amino acid…")
         f.addRow("Amino acid", self.aa_combo); f.addRow(self.add_custom_aa_btn); self.input_stack.addWidget(aa_w)
 
         # Sequence
         seq_w = QtWidgets.QWidget(); v = QtWidgets.QVBoxLayout(seq_w); v.setContentsMargins(0,0,0,0)
-        seq_add = QtWidgets.QHBoxLayout(); self.seq_aa_combo = QtWidgets.QComboBox(); self.seq_add_btn = QtWidgets.QPushButton("Add"); self.seq_clear_btn = QtWidgets.QPushButton("Clear")
+        seq_add = QtWidgets.QHBoxLayout(); self.seq_aa_combo = ScrollSafeComboBox(); self.seq_add_btn = QtWidgets.QPushButton("Add"); self.seq_clear_btn = QtWidgets.QPushButton("Clear")
         seq_add.addWidget(self.seq_aa_combo,1); seq_add.addWidget(self.seq_add_btn); seq_add.addWidget(self.seq_clear_btn); v.addLayout(seq_add)
         self.sequence_edit = QtWidgets.QLineEdit(); self.sequence_edit.setPlaceholderText("Gly-Ala-Gly or GAG")
         v.addWidget(self.sequence_edit); self.sequence_calc_btn = QtWidgets.QPushButton("Calculate sequence"); v.addWidget(self.sequence_calc_btn); self.input_stack.addWidget(seq_w)
@@ -511,7 +526,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.nmax_spin = QtWidgets.QSpinBox(); self.nmax_spin.setRange(1, 100); self.nmax_spin.setValue(12)
         self.charge_spin = QtWidgets.QSpinBox(); self.charge_spin.setRange(1, 8); self.charge_spin.setValue(1)
         self.tolerance_spin = QtWidgets.QDoubleSpinBox(); self.tolerance_spin.setDecimals(4); self.tolerance_spin.setRange(0.0001, 1000); self.tolerance_spin.setValue(0.3)
-        self.tolerance_unit_combo = QtWidgets.QComboBox(); self.tolerance_unit_combo.addItems(["Da", "ppm"])
+        self.tolerance_unit_combo = ScrollSafeComboBox(); self.tolerance_unit_combo.addItems(["Da", "ppm"])
         tol_row = QtWidgets.QWidget(); hl = QtWidgets.QHBoxLayout(tol_row); hl.setContentsMargins(0,0,0,0); hl.addWidget(self.tolerance_spin); hl.addWidget(self.tolerance_unit_combo)
         self.isotope_check = QtWidgets.QCheckBox("Evaluate formula-based isotope envelope (supporting evidence only)")
         self.isotope_check.setChecked(False)
@@ -529,7 +544,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.export_results_btn.setEnabled(False); lyt.addWidget(self.export_results_btn); lyt.addStretch(1)
         splitter.addWidget(left_scroll)
 
-        right_split = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical); splitter.addWidget(right_split); splitter.setStretchFactor(1,1)
+        right_split = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
+        self.right_split = right_split
+        splitter.addWidget(right_split); splitter.setStretchFactor(1,1)
         plot_wrap = QtWidgets.QWidget(); p_layout = QtWidgets.QVBoxLayout(plot_wrap); p_layout.setContentsMargins(0,0,0,0)
         toolbar = QtWidgets.QHBoxLayout()
         self.zoom_btn = QtWidgets.QToolButton(); self.zoom_btn.setText("Zoom"); self.zoom_btn.setCheckable(True); self.zoom_btn.setChecked(True)
@@ -539,13 +556,18 @@ class MainWindow(QtWidgets.QMainWindow):
         wheel_note = QtWidgets.QLabel("Wheel: Y scale"); wheel_note.setToolTip("Mouse wheel changes only the displayed Y/intensity scale; it does not alter X or numerical data")
         self.add_overlay_btn = QtWidgets.QPushButton("Add to overlay")
         self.overlay_toggle_btn = QtWidgets.QPushButton("Show overlay"); self.overlay_toggle_btn.setCheckable(True)
+        self.lower_panel_btn = QtWidgets.QToolButton()
+        self.lower_panel_btn.setText("Hide details")
+        self.lower_panel_btn.setCheckable(True)
+        self.lower_panel_btn.setChecked(True)
+        self.lower_panel_btn.setToolTip("Collapse or restore the lower results/annotation panel to enlarge the plot")
         self.plot_settings_btn = QtWidgets.QPushButton("Plot settings")
         self.export_qt_btn = QtWidgets.QPushButton("Export plot (Qt)")
         self.export_qt_btn.setToolTip("Save the exact visible Qt zoom, labels, and annotations as high-resolution PNG or vector SVG")
         self.export_plot_btn = QtWidgets.QPushButton("Export with Matplotlib")
         self.export_plot_btn.setToolTip("Rebuild full-resolution data in Matplotlib using your chosen SciencePlots style; PNG/PDF/SVG/TIFF")
         toolbar.addWidget(self.zoom_btn); toolbar.addWidget(self.pan_btn); toolbar.addWidget(self.reset_view_btn); toolbar.addWidget(self.auto_y_btn); toolbar.addWidget(wheel_note)
-        toolbar.addSpacing(8); toolbar.addWidget(self.add_overlay_btn); toolbar.addWidget(self.overlay_toggle_btn); toolbar.addStretch(1); toolbar.addWidget(self.plot_settings_btn); toolbar.addWidget(self.export_qt_btn); toolbar.addWidget(self.export_plot_btn)
+        toolbar.addSpacing(8); toolbar.addWidget(self.add_overlay_btn); toolbar.addWidget(self.overlay_toggle_btn); toolbar.addWidget(self.lower_panel_btn); toolbar.addStretch(1); toolbar.addWidget(self.plot_settings_btn); toolbar.addWidget(self.export_qt_btn); toolbar.addWidget(self.export_plot_btn)
         p_layout.addLayout(toolbar)
 
         self.view_box = IntensityScaleViewBox()
@@ -579,7 +601,7 @@ class MainWindow(QtWidgets.QMainWindow):
         # OligoHunter results with column visibility controls.
         self.results_page = QtWidgets.QWidget(); results_page=self.results_page; rv = QtWidgets.QVBoxLayout(results_page); rv.setContentsMargins(4,4,4,4)
         rc = QtWidgets.QHBoxLayout()
-        self.column_preset_combo = QtWidgets.QComboBox(); self.column_preset_combo.addItems(["Basic", "Quantitation", "Isotope", "Full", "Custom"])
+        self.column_preset_combo = ScrollSafeComboBox(); self.column_preset_combo.addItems(["Basic", "Quantitation", "Isotope", "Full", "Custom"])
         self.choose_columns_btn = QtWidgets.QPushButton("Choose columns…")
         self.annotate_oligo_btn = QtWidgets.QPushButton("Annotate selected targets")
         self.export_visible_check = QtWidgets.QCheckBox("Export visible columns only")
@@ -588,45 +610,104 @@ class MainWindow(QtWidgets.QMainWindow):
         self.results_table = QtWidgets.QTableWidget(); self.results_table.setAlternatingRowColors(True); self.results_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows); self.results_table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection); self.results_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         rv.addWidget(self.results_table,1); self.tabs.addTab(results_page,"OligoHunter results")
 
-        # Define peaks first, then create persistent annotations from selected peaks.
-        self.annotation_page = QtWidgets.QWidget(); annotation_page=self.annotation_page; av = QtWidgets.QVBoxLayout(annotation_page); av.setContentsMargins(4,4,4,4)
-        peak_box = QtWidgets.QGroupBox("Defined peaks"); pv = QtWidgets.QVBoxLayout(peak_box)
-        ph = QtWidgets.QHBoxLayout(); self.define_peak_btn = QtWidgets.QPushButton("Define peak by m/z…"); self.annotate_defined_btn = QtWidgets.QPushButton("Annotate selected peaks"); self.remove_defined_btn = QtWidgets.QPushButton("Remove defined"); self.clear_defined_btn = QtWidgets.QPushButton("Clear defined")
-        ph.addWidget(self.define_peak_btn); ph.addWidget(self.annotate_defined_btn); ph.addWidget(self.remove_defined_btn); ph.addWidget(self.clear_defined_btn); ph.addStretch(1); ph.addWidget(QtWidgets.QLabel("Ctrl+click plot to define")); pv.addLayout(ph)
-        self.defined_peak_table = QtWidgets.QTableWidget(0,4); self.defined_peak_table.setHorizontalHeaderLabels(["Selected","m/z","Intensity","Visible"]); self.defined_peak_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows); self.defined_peak_table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection); self.defined_peak_table.setAlternatingRowColors(True); pv.addWidget(self.defined_peak_table)
-        av.addWidget(peak_box)
-        ann_box = QtWidgets.QGroupBox("Annotations"); annv = QtWidgets.QVBoxLayout(ann_box)
-        ah = QtWidgets.QHBoxLayout(); self.add_annotation_btn = QtWidgets.QPushButton("Annotate by m/z…"); self.edit_annotation_btn = QtWidgets.QPushButton("Edit selected…"); self.remove_annotation_btn = QtWidgets.QPushButton("Remove selected"); self.clear_annotations_btn = QtWidgets.QPushButton("Clear annotations")
-        ah.addWidget(self.add_annotation_btn); ah.addWidget(self.edit_annotation_btn); ah.addWidget(self.remove_annotation_btn); ah.addWidget(self.clear_annotations_btn); ah.addStretch(1); annv.addLayout(ah)
-        self.annotation_table = QtWidgets.QTableWidget(0,9); self.annotation_table.setHorizontalHeaderLabels(["Visible","Label","m/z","Intensity","Assignment","Notes","Show label","Marker","Color"]); self.annotation_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows); self.annotation_table.setAlternatingRowColors(True); annv.addWidget(self.annotation_table,1)
-        move_row=QtWidgets.QHBoxLayout()
-        self.drag_ms_annotations_check=QtWidgets.QCheckBox("Drag annotation text on the MS plot")
+        # Dedicated sub-tabs keep the results table usable on laptop displays.
+        # The previous stacked peak + annotation + auto-label tables each got
+        # only a few visible rows when the upper MS plot was large.
+        self.annotation_page = QtWidgets.QWidget()
+        av = QtWidgets.QVBoxLayout(self.annotation_page)
+        av.setContentsMargins(4, 4, 4, 4)
+        self.ms_annotation_sections = QtWidgets.QTabWidget()
+        av.addWidget(self.ms_annotation_sections, 1)
+
+        # The frequently used manual annotations get the entire lower panel.
+        ann_page = QtWidgets.QWidget()
+        annv = QtWidgets.QVBoxLayout(ann_page)
+        annv.setContentsMargins(3, 5, 3, 3)
+        ah = QtWidgets.QHBoxLayout()
+        self.add_annotation_btn = QtWidgets.QPushButton("Annotate by m/z…")
+        self.edit_annotation_btn = QtWidgets.QPushButton("Edit selected…")
+        self.remove_annotation_btn = QtWidgets.QPushButton("Remove selected")
+        self.clear_annotations_btn = QtWidgets.QPushButton("Clear annotations")
+        for button in (self.add_annotation_btn, self.edit_annotation_btn,
+                       self.remove_annotation_btn, self.clear_annotations_btn):
+            ah.addWidget(button)
+        ah.addStretch(1)
+        annv.addLayout(ah)
+        self.annotation_table = QtWidgets.QTableWidget(0, 9)
+        self.annotation_table.setHorizontalHeaderLabels([
+            "Visible", "Label", "m/z", "Intensity", "Assignment", "Notes",
+            "Show label", "Marker", "Color"])
+        self.annotation_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+        self.annotation_table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.annotation_table.setAlternatingRowColors(True)
+        annv.addWidget(self.annotation_table, 1)
+        marker_row = QtWidgets.QHBoxLayout()
+        marker_row.addWidget(QtWidgets.QLabel("Marker style:"))
+        self.ms_marker_style_combo = ScrollSafeComboBox()
+        for display, value in (("Circle", "circle"), ("Vertical line", "line"), ("None", "none")):
+            self.ms_marker_style_combo.addItem(display, value)
+        self.ms_marker_style_combo.setCurrentIndex(1)  # Existing default: vertical line
+        self.ms_marker_style_combo.setToolTip("Default marker for new MS annotations; apply to selected or all current-run annotations")
+        self.ms_marker_selected_btn = QtWidgets.QPushButton("Apply to selected")
+        self.ms_marker_all_btn = QtWidgets.QPushButton("Apply to this run")
+        marker_row.addWidget(self.ms_marker_style_combo)
+        marker_row.addWidget(self.ms_marker_selected_btn)
+        marker_row.addWidget(self.ms_marker_all_btn)
+        marker_row.addStretch(1)
+        annv.addLayout(marker_row)
+        move_row = QtWidgets.QHBoxLayout()
+        self.drag_ms_annotations_check = QtWidgets.QCheckBox("Drag annotation text")
         self.drag_ms_annotations_check.setChecked(True)
-        self.drag_ms_annotations_check.setToolTip("Left-drag a red label; peak circle and measured m/z stay fixed. Positions save in .hplcms sessions.")
-        self.reset_ms_annotation_pos_btn=QtWidgets.QPushButton("Reset selected label position")
+        self.drag_ms_annotations_check.setToolTip("Left-drag a red label; peak marker and measured m/z stay fixed. Positions save in .hplcms sessions.")
+        self.reset_ms_annotation_pos_btn = QtWidgets.QPushButton("Reset selected label position")
         move_row.addWidget(self.drag_ms_annotations_check)
         move_row.addWidget(self.reset_ms_annotation_pos_btn)
         move_row.addStretch(1)
         annv.addLayout(move_row)
-        av.addWidget(ann_box,1)
-        auto_box=QtWidgets.QGroupBox("Automatic m/z labels — current visible peaks")
-        auto_layout=QtWidgets.QVBoxLayout(auto_box)
-        auto_layout.addWidget(QtWidgets.QLabel("Uncheck a peak to hide its automatic label. Individual choices persist in analysis sessions."))
-        self.auto_peak_list=QtWidgets.QTableWidget(0,3)
+        self.ms_annotation_sections.addTab(ann_page, "Manual annotations")
+
+        auto_page = QtWidgets.QWidget()
+        auto_layout = QtWidgets.QVBoxLayout(auto_page)
+        auto_layout.setContentsMargins(3, 5, 3, 3)
+        auto_note = QtWidgets.QLabel("Uncheck an m/z to hide its automatic label. Choices persist in analysis sessions.")
+        auto_note.setWordWrap(True)
+        auto_layout.addWidget(auto_note)
+        self.auto_peak_list = QtWidgets.QTableWidget(0, 3)
         self.auto_peak_list.setHorizontalHeaderLabels(["Show", "m/z", "Intensity"])
         self.auto_peak_list.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
         self.auto_peak_list.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.auto_peak_list.setMaximumHeight(155)
-        auto_layout.addWidget(self.auto_peak_list)
-        auto_buttons=QtWidgets.QHBoxLayout()
-        self.auto_peak_show_all_btn=QtWidgets.QPushButton("Show all in view")
-        self.auto_peak_hide_all_btn=QtWidgets.QPushButton("Hide all in view")
+        auto_layout.addWidget(self.auto_peak_list, 1)
+        auto_buttons = QtWidgets.QHBoxLayout()
+        self.auto_peak_show_all_btn = QtWidgets.QPushButton("Show all in view")
+        self.auto_peak_hide_all_btn = QtWidgets.QPushButton("Hide all in view")
         auto_buttons.addWidget(self.auto_peak_show_all_btn)
         auto_buttons.addWidget(self.auto_peak_hide_all_btn)
         auto_buttons.addStretch(1)
         auto_layout.addLayout(auto_buttons)
-        av.addWidget(auto_box)
-        self.tabs.addTab(annotation_page,"MS peaks & annotations")
+        self.ms_annotation_sections.addTab(auto_page, "Automatic m/z labels")
+
+        defined_page = QtWidgets.QWidget()
+        pv = QtWidgets.QVBoxLayout(defined_page)
+        pv.setContentsMargins(3, 5, 3, 3)
+        ph = QtWidgets.QHBoxLayout()
+        self.define_peak_btn = QtWidgets.QPushButton("Define peak by m/z…")
+        self.annotate_defined_btn = QtWidgets.QPushButton("Annotate selected peaks")
+        self.remove_defined_btn = QtWidgets.QPushButton("Remove defined")
+        self.clear_defined_btn = QtWidgets.QPushButton("Clear defined")
+        for button in (self.define_peak_btn, self.annotate_defined_btn,
+                       self.remove_defined_btn, self.clear_defined_btn):
+            ph.addWidget(button)
+        ph.addStretch(1)
+        pv.addLayout(ph)
+        pv.addWidget(QtWidgets.QLabel("Ctrl+click on the spectrum to define a peak."))
+        self.defined_peak_table = QtWidgets.QTableWidget(0, 4)
+        self.defined_peak_table.setHorizontalHeaderLabels(["Selected", "m/z", "Intensity", "Visible"])
+        self.defined_peak_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+        self.defined_peak_table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.defined_peak_table.setAlternatingRowColors(True)
+        pv.addWidget(self.defined_peak_table, 1)
+        self.ms_annotation_sections.addTab(defined_page, "Defined peaks")
+        self.tabs.addTab(self.annotation_page, "MS peaks & annotations")
 
         # Chromatographic peak definition/annotation is channel-aware and kept
         # separate from MS annotations.
@@ -643,7 +724,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # Overlay manager for MS spectra and HPLC chromatograms.
         self.overlay_page = QtWidgets.QWidget(); overlay_page=self.overlay_page; ov = QtWidgets.QVBoxLayout(overlay_page); ov.setContentsMargins(4,4,4,4)
-        oh = QtWidgets.QHBoxLayout(); self.overlay_norm_combo = QtWidgets.QComboBox(); self.overlay_norm_combo.addItems(["Raw", "Each to 100%"]); self.overlay_offset_spin = QtWidgets.QDoubleSpinBox(); self.overlay_offset_spin.setRange(0,1e12); self.overlay_offset_spin.setDecimals(3); self.overlay_offset_spin.setValue(0.0); self.overlay_remove_btn = QtWidgets.QPushButton("Remove selected"); self.overlay_clear_btn = QtWidgets.QPushButton("Clear")
+        oh = QtWidgets.QHBoxLayout(); self.overlay_norm_combo = ScrollSafeComboBox(); self.overlay_norm_combo.addItems(["Raw", "Each to 100%"]); self.overlay_offset_spin = QtWidgets.QDoubleSpinBox(); self.overlay_offset_spin.setRange(0,1e12); self.overlay_offset_spin.setDecimals(3); self.overlay_offset_spin.setValue(0.0); self.overlay_remove_btn = QtWidgets.QPushButton("Remove selected"); self.overlay_clear_btn = QtWidgets.QPushButton("Clear")
         oh.addWidget(QtWidgets.QLabel("Normalization")); oh.addWidget(self.overlay_norm_combo); oh.addWidget(QtWidgets.QLabel("Vertical offset")); oh.addWidget(self.overlay_offset_spin); oh.addWidget(self.overlay_remove_btn); oh.addWidget(self.overlay_clear_btn); oh.addStretch(1); ov.addLayout(oh)
         self.overlay_edit_btn = QtWidgets.QPushButton("Edit selected trace…"); oh.insertWidget(6, self.overlay_edit_btn)
         self.overlay_table = QtWidgets.QTableWidget(0,8); self.overlay_table.setHorizontalHeaderLabels(["Visible","Label","Type","Color","Width","Style","Opacity","Own offset"]); self.overlay_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows); self.overlay_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.DoubleClicked | QtWidgets.QAbstractItemView.EditTrigger.EditKeyPressed); self.overlay_table.setAlternatingRowColors(True); ov.addWidget(self.overlay_table,1)
@@ -651,7 +732,14 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.metadata_text = QtWidgets.QPlainTextEdit(); self.metadata_text.setReadOnly(True); self.tabs.addTab(self.metadata_text,"Metadata")
         self.oligo_help_text = QtWidgets.QTextBrowser(); self.oligo_help_text.setHtml(self._oligohunter_help_html()); self.tabs.addTab(self.oligo_help_text,"OligoHunter guide")
-        right_split.addWidget(self.tabs); right_split.setStretchFactor(0,3); right_split.setStretchFactor(1,2)
+        right_split.addWidget(self.tabs)
+        right_split.setStretchFactor(0, 5)
+        right_split.setStretchFactor(1, 2)
+        right_split.setSizes([700, 270])
+        self.lower_panel_btn.toggled.connect(self._set_lower_panel_visible)
+        self.ms_marker_style_combo.currentIndexChanged.connect(self._ms_marker_default_changed)
+        self.ms_marker_selected_btn.clicked.connect(lambda: self._apply_ms_marker_style(selected_only=True))
+        self.ms_marker_all_btn.clicked.connect(lambda: self._apply_ms_marker_style(selected_only=False))
 
         self.open_data_btn.clicked.connect(self._open_data_files); self.open_folder_btn.clicked.connect(self._open_folder)
         self.open_general_btn.clicked.connect(self._open_general_files)
@@ -1063,7 +1151,7 @@ class MainWindow(QtWidgets.QMainWindow):
         f = QtWidgets.QFormLayout(dlg)
         label = QtWidgets.QLineEdit(tr.name)
         width = QtWidgets.QDoubleSpinBox(); width.setRange(.1, 12); width.setValue(tr.line_width)
-        style = QtWidgets.QComboBox(); style.addItems(["Solid", "Dash", "Dot", "Dash-dot"]); style.setCurrentText(tr.line_style)
+        style = ScrollSafeComboBox(); style.addItems(["Solid", "Dash", "Dot", "Dash-dot"]); style.setCurrentText(tr.line_style)
         opacity = QtWidgets.QDoubleSpinBox(); opacity.setRange(0, 1); opacity.setSingleStep(.05); opacity.setValue(tr.opacity)
         offset = QtWidgets.QDoubleSpinBox(); offset.setRange(-1e12, 1e12); offset.setDecimals(4); offset.setValue(tr.vertical_offset)
         color = QtWidgets.QPushButton(tr.color)
@@ -1079,9 +1167,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
         override = QtWidgets.QCheckBox("Override global point / marker settings for this trace")
         override.setChecked(tr.marker_shape is not None or tr.trace_mode is not None)
-        mode = QtWidgets.QComboBox(); mode.addItems(["Points only", "Lines + points", "Lines only"])
+        mode = ScrollSafeComboBox(); mode.addItems(["Points only", "Lines + points", "Lines only"])
         mode.setCurrentText(tr.trace_mode or ps.general_trace_mode)
-        shape = QtWidgets.QComboBox(); shape.addItems(list(MARKERS))
+        shape = ScrollSafeComboBox(); shape.addItems(list(MARKERS))
         shape.setCurrentText(tr.marker_shape or ps.general_marker_shape)
         size = QtWidgets.QDoubleSpinBox(); size.setRange(1, 40); size.setDecimals(1); size.setValue(tr.marker_size if tr.marker_size is not None else ps.general_marker_size)
         filled = QtWidgets.QCheckBox("Filled symbols"); filled.setChecked(tr.marker_filled if tr.marker_filled is not None else ps.general_marker_filled)
@@ -1127,16 +1215,16 @@ class MainWindow(QtWidgets.QMainWindow):
         dataset=next((d for d in self.general_datasets if str(d.source_path)==tr.source),None)
         dlg=QtWidgets.QDialog(self);dlg.setWindowTitle("Configure uncertainty for selected trace(s)")
         dlg.resize(430,380); form=QtWidgets.QFormLayout(dlg)
-        method=QtWidgets.QComboBox();method.addItems(["Y column(s)","Fixed absolute", "Percentage of |Y|", "Replicate statistics", "Remove error bars"])
-        visual=QtWidgets.QComboBox();visual.addItems(["Bars","Band"])
+        method=ScrollSafeComboBox();method.addItems(["Y column(s)","Fixed absolute", "Percentage of |Y|", "Replicate statistics", "Remove error bars"])
+        visual=ScrollSafeComboBox();visual.addItems(["Bars","Band"])
         if tr.error_display in {"Bars","Band"}:visual.setCurrentText(tr.error_display)
         err_val=QtWidgets.QDoubleSpinBox();err_val.setRange(0,1e12);err_val.setDecimals(5);err_val.setValue(5);err_val.setSuffix(" units or %")
-        stats=QtWidgets.QComboBox();stats.addItems(["SD","SEM","95% CI","Range"])
+        stats=ScrollSafeComboBox();stats.addItems(["SD","SEM","95% CI","Range"])
         columns=dataset.numeric_columns if dataset is not None else []
-        low=QtWidgets.QComboBox();low.addItems(["— select —"]+columns)
-        high=QtWidgets.QComboBox();high.addItems(["Same as lower"]+columns)
-        xlow=QtWidgets.QComboBox();xlow.addItems(["No X error"]+columns)
-        xhigh=QtWidgets.QComboBox();xhigh.addItems(["Same as X lower"]+columns)
+        low=ScrollSafeComboBox();low.addItems(["— select —"]+columns)
+        high=ScrollSafeComboBox();high.addItems(["Same as lower"]+columns)
+        xlow=ScrollSafeComboBox();xlow.addItems(["No X error"]+columns)
+        xhigh=ScrollSafeComboBox();xhigh.addItems(["Same as X lower"]+columns)
         note=QtWidgets.QLabel("Replicates must be independent measurements at matching X values, not successive reaction timepoints.")
         note.setWordWrap(True)
         form.addRow("Source",method);form.addRow("Plot as",visual)
@@ -1401,7 +1489,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _session_update_title(self):
         suffix=f" — {self._session_path.name}" if self._session_path else " — unsaved session"
-        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.4"+suffix+(" *" if self._session_dirty else ""))
+        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.5"+suffix+(" *" if self._session_dirty else ""))
 
     def _session_ui_state(self):
         ranges = None
@@ -1434,6 +1522,9 @@ class MainWindow(QtWidgets.QMainWindow):
              overlay_offset=self.overlay_offset_spin.value(),
              visible_result_columns=sorted(self._visible_result_columns),
              active_tab=self.tabs.currentIndex(),
+             ms_annotation_subtab=self.ms_annotation_sections.currentIndex(),
+             lower_panel_visible=self.lower_panel_btn.isChecked(),
+             ms_marker_default=self.ms_marker_style_combo.currentData(),
              input_mode=self.input_mode_combo.currentText(),
              oligo_sequence=self.sequence_edit.text(),
              manual_name=self.manual_name.text(),manual_mass=self.mass_spin.value(),
@@ -1558,6 +1649,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self._composition_state = dict(st.get("composition_state", {}))
             self._hidden_auto_mz = from_json(st.get("hidden_auto_mz", {}))
             self.drag_ms_annotations_check.setChecked(bool(st.get("drag_ms_annotation_labels", True)))
+            default_marker = st.get("ms_marker_default", "line")
+            chosen_marker = self.ms_marker_style_combo.findData(default_marker)
+            if chosen_marker >= 0:
+                self.ms_marker_style_combo.setCurrentIndex(chosen_marker)
             self.general_display_combo.setCurrentText(st.get("general_display","Overlay selected traces"))
             self.general_normalize_combo.setCurrentText(st.get("general_normalize","None"))
             self.general_global_offset.setValue(float(st.get("general_offset",0)))
@@ -1640,6 +1735,10 @@ class MainWindow(QtWidgets.QMainWindow):
                 pl.getViewBox().setRange(xRange=ranges[0],yRange=ranges[1],padding=0.0,disableAutoRange=True)
             tab=int(st.get("active_tab",0))
             if 0<=tab<self.tabs.count():self.tabs.setCurrentIndex(tab)
+            subtab=int(st.get("ms_annotation_subtab", 0))
+            if 0<=subtab<self.ms_annotation_sections.count():
+                self.ms_annotation_sections.setCurrentIndex(subtab)
+            self.lower_panel_btn.setChecked(bool(st.get("lower_panel_visible", True)))
             self._redraw_auto_peak_labels()
             self._session_temporary=project.extraction_directory
             if old_temp:old_temp.cleanup()
@@ -2538,7 +2637,9 @@ class MainWindow(QtWidgets.QMainWindow):
             if not (0<=idx<len(self.oligo_result.hits)):continue
             hit=self.oligo_result.hits[idx]
             if hit.observed_mz is None or hit.intensity<=0:continue
-            ann=PeakAnnotation(mz=float(hit.observed_mz),intensity=float(hit.intensity),label=str(hit.target),assignment=f"OligoHunter: {hit.status}",notes=hit.evidence_basis,source_key=self._current_annotation_source())
+            ann=PeakAnnotation(mz=float(hit.observed_mz),intensity=float(hit.intensity),label=(oligomer_display_label(self.oligo_result.monomer_name, hit.n, fallback=hit.target)
+                   if hit.n is not None and self.oligo_result.search_mode == "oligomer series"
+                   else str(hit.target)),assignment=f"OligoHunter: {hit.status}",notes=hit.evidence_basis,source_key=self._current_annotation_source(),marker=self.ms_marker_style_combo.currentData())
             self._add_annotation_object(ann,refresh=False); added+=1
         self._refresh_annotation_table(); self._redraw_annotations(); self.statusBar().showMessage(f"Added {added} OligoHunter peak annotation(s)")
 
@@ -2550,6 +2651,35 @@ class MainWindow(QtWidgets.QMainWindow):
             columns=[c for c in self._result_raw_columns if c in self._visible_result_columns] if self.export_visible_check.isChecked() else None
             written=export_oligohunter(self.oligo_result,path,columns=columns); self.statusBar().showMessage("Saved "+", ".join(str(p) for p in written))
         except Exception as exc:self._show_error(exc)
+
+    # ---------- Compact MS annotation workspace and bulk marker styling ----------
+    def _set_lower_panel_visible(self, visible):
+        self.tabs.setVisible(bool(visible))
+        self.lower_panel_btn.setText("Hide details" if visible else "Show details")
+        self._mark_session_dirty()
+
+    def _ms_marker_default_changed(self, *_args):
+        self._mark_session_dirty()
+
+    def _apply_ms_marker_style(self, *, selected_only=False):
+        if self.data_mode != "MS" or self.injection is None:
+            self.statusBar().showMessage("Select an MS run first.", 6000)
+            return
+        marker = self.ms_marker_style_combo.currentData()
+        ids = None
+        if selected_only:
+            ids = {ann.annotation_id for index in self.annotation_table.selectionModel().selectedRows()
+                   if (ann := self._annotation_for_row(index.row())) is not None}
+            if not ids:
+                self.statusBar().showMessage("Select one or more annotation rows first.", 6000)
+                return
+        changed = apply_marker_style(self.annotations, self._current_annotation_source(),
+                                     marker, selected_ids=ids)
+        self._refresh_annotation_table()
+        self._redraw_annotations()
+        if changed:
+            self._mark_session_dirty()
+        self.statusBar().showMessage(f"Applied {marker} marker to {changed} annotation(s) in the current run.", 8000)
 
     # ---------- Persistent peak annotations ----------
     def _current_annotation_source(self):
@@ -2566,7 +2696,7 @@ class MainWindow(QtWidgets.QMainWindow):
         existing=next((p for p in self.defined_peaks if p.source_key==key and abs(p.mz-float(mz))<=1e-8),None)
         if existing is None:self.defined_peaks.append(DefinedPeak(float(mz),float(intensity),source_key=key))
         else:existing.selected=True;existing.visible=True
-        self._refresh_defined_peak_table();self._redraw_defined_peaks();self.tabs.setCurrentWidget(self.annotation_page)
+        self._refresh_defined_peak_table();self._redraw_defined_peaks();self.tabs.setCurrentWidget(self.annotation_page); self.ms_annotation_sections.setCurrentIndex(2)
 
     def _define_peak_by_dialog(self):
         if self.data_mode!="MS" or self.spectrum is None:return
@@ -2617,7 +2747,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if not ok:return
         for i,peak in enumerate(peaks,1):
             label=(f"{prefix.strip()} {i}".strip() if prefix.strip() else f"m/z {peak.mz:.4f}")
-            self._add_annotation_object(PeakAnnotation(peak.mz,peak.intensity,label=label,source_key=self._current_annotation_source()),refresh=False)
+            self._add_annotation_object(PeakAnnotation(peak.mz,peak.intensity,label=label,source_key=self._current_annotation_source(),marker=self.ms_marker_style_combo.currentData()),refresh=False)
         self._refresh_annotation_table();self._redraw_annotations()
 
     def _redraw_defined_peaks(self):
@@ -2639,7 +2769,7 @@ class MainWindow(QtWidgets.QMainWindow):
         dlg=QtWidgets.QDialog(self);dlg.setWindowTitle("MS peak annotation");form=QtWidgets.QFormLayout(dlg)
         mz_label=QtWidgets.QLabel(f"{mz:.6f}");inten_label=QtWidgets.QLabel(f"{intensity:.6g}")
         label=QtWidgets.QLineEdit(existing.label if existing else "");assignment=QtWidgets.QLineEdit(existing.assignment if existing else "");notes=QtWidgets.QPlainTextEdit(existing.notes if existing else "");notes.setMaximumHeight(80)
-        marker=QtWidgets.QComboBox();marker.addItems(["line","circle","none"]);marker.setCurrentText(existing.marker if existing else "line")
+        marker=ScrollSafeComboBox();marker.addItems(["line","circle","none"]);marker.setCurrentText(existing.marker if existing else self.ms_marker_style_combo.currentData())
         label_x=QtWidgets.QLineEdit("" if existing is None or existing.label_x is None else f"{existing.label_x:g}");label_y=QtWidgets.QLineEdit("" if existing is None or existing.label_y is None else f"{existing.label_y:g}");label_x.setPlaceholderText("auto");label_y.setPlaceholderText("auto")
         color=(existing.color if existing else "#D62728");color_btn=QtWidgets.QPushButton(color);chosen={"value":color}
         def pick():
@@ -2866,7 +2996,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _chrom_annotation_dialog(self,rt,signal,source_key,channel_label,existing=None):
         dlg=QtWidgets.QDialog(self);dlg.setWindowTitle("LC peak annotation");form=QtWidgets.QFormLayout(dlg)
         label=QtWidgets.QLineEdit(existing.label if existing else "");assignment=QtWidgets.QLineEdit(existing.assignment if existing else "");notes=QtWidgets.QPlainTextEdit(existing.notes if existing else "");notes.setMaximumHeight(80)
-        marker=QtWidgets.QComboBox();marker.addItems(["line","circle","none"]);marker.setCurrentText(existing.marker if existing else "line")
+        marker=ScrollSafeComboBox();marker.addItems(["line","circle","none"]);marker.setCurrentText(existing.marker if existing else "line")
         label_x=QtWidgets.QLineEdit("" if existing is None or existing.label_x is None else f"{existing.label_x:g}");label_y=QtWidgets.QLineEdit("" if existing is None or existing.label_y is None else f"{existing.label_y:g}");label_x.setPlaceholderText("auto");label_y.setPlaceholderText("auto")
         color=existing.color if existing else "#D62728";chosen={"value":color};color_btn=QtWidgets.QPushButton(color)
         def pick():
@@ -3055,7 +3185,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if trace is None:return
         dlg=QtWidgets.QDialog(self);dlg.setWindowTitle("Trace appearance");form=QtWidgets.QFormLayout(dlg)
         label=QtWidgets.QLineEdit(trace.name);width=QtWidgets.QDoubleSpinBox();width.setRange(.1,12);width.setDecimals(2);width.setValue(trace.line_width)
-        style=QtWidgets.QComboBox();style.addItems(["Solid","Dash","Dot","Dash-dot"]);style.setCurrentText(trace.line_style)
+        style=ScrollSafeComboBox();style.addItems(["Solid","Dash","Dot","Dash-dot"]);style.setCurrentText(trace.line_style)
         opacity=QtWidgets.QDoubleSpinBox();opacity.setRange(0,1);opacity.setSingleStep(.05);opacity.setValue(trace.opacity)
         offset=QtWidgets.QDoubleSpinBox();offset.setRange(-1e12,1e12);offset.setDecimals(4);offset.setValue(trace.vertical_offset)
         color_btn=QtWidgets.QPushButton(trace.color);chosen={"value":trace.color}
@@ -3104,7 +3234,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         trace_w=QtWidgets.QWidget();tf=QtWidgets.QFormLayout(trace_w)
         width=QtWidgets.QDoubleSpinBox();width.setRange(.1,12);width.setDecimals(2);width.setValue(ps.line_width)
-        style=QtWidgets.QComboBox();style.addItems(["Solid","Dash","Dot","Dash-dot"]);style.setCurrentText(ps.line_style)
+        style=ScrollSafeComboBox();style.addItems(["Solid","Dash","Dot","Dash-dot"]);style.setCurrentText(ps.line_style)
         opacity=QtWidgets.QDoubleSpinBox();opacity.setRange(0,1);opacity.setSingleStep(.05);opacity.setValue(ps.opacity)
         color_btn=QtWidgets.QPushButton(ps.color);chosen={"value":ps.color}
         bg_btn=QtWidgets.QPushButton(ps.background_color);bg={"value":ps.background_color}
@@ -3118,8 +3248,8 @@ class MainWindow(QtWidgets.QMainWindow):
         multi_trace_context=(self.data_mode=="GENERAL" or self.overlay_active)
         apply_trace_style.setVisible(multi_trace_context);apply_trace_color.setVisible(multi_trace_context)
         tf.addRow("Single-trace/default color",color_btn);tf.addRow("Line width",width);tf.addRow("Line style",style);tf.addRow("Opacity",opacity);tf.addRow("Background",bg_btn)
-        representation=QtWidgets.QComboBox();representation.addItems(["Points only","Lines + points","Lines only"]);representation.setCurrentText(ps.general_trace_mode)
-        marker=QtWidgets.QComboBox();marker.addItems(list(MARKERS));marker.setCurrentText(ps.general_marker_shape)
+        representation=ScrollSafeComboBox();representation.addItems(["Points only","Lines + points","Lines only"]);representation.setCurrentText(ps.general_trace_mode)
+        marker=ScrollSafeComboBox();marker.addItems(list(MARKERS));marker.setCurrentText(ps.general_marker_shape)
         marker_size=QtWidgets.QDoubleSpinBox();marker_size.setRange(1,30);marker_size.setSingleStep(1);marker_size.setValue(ps.general_marker_size)
         marker_fill=QtWidgets.QCheckBox("Filled markers");marker_fill.setChecked(ps.general_marker_filled)
         marker_edge_width = QtWidgets.QDoubleSpinBox(); marker_edge_width.setRange(0,8); marker_edge_width.setSingleStep(.2); marker_edge_width.setValue(ps.general_marker_edge_width)
@@ -3131,11 +3261,11 @@ class MainWindow(QtWidgets.QMainWindow):
         axes=QtWidgets.QWidget();af=QtWidgets.QFormLayout(axes)
         left=QtWidgets.QCheckBox();left.setChecked(ps.show_left_spine);bottom=QtWidgets.QCheckBox();bottom.setChecked(ps.show_bottom_spine);top=QtWidgets.QCheckBox();top.setChecked(ps.show_top_spine);right=QtWidgets.QCheckBox();right.setChecked(ps.show_right_spine)
         spine=QtWidgets.QDoubleSpinBox();spine.setRange(.2,5);spine.setDecimals(2);spine.setValue(ps.spine_width)
-        tickdir=QtWidgets.QComboBox();tickdir.addItems(["out","in","inout"]);tickdir.setCurrentText(ps.tick_direction)
+        tickdir=ScrollSafeComboBox();tickdir.addItems(["out","in","inout"]);tickdir.setCurrentText(ps.tick_direction)
         minor=QtWidgets.QCheckBox();minor.setChecked(ps.show_minor_ticks)
         af.addRow("Left axis",left);af.addRow("Bottom axis",bottom);af.addRow("Top axis",top);af.addRow("Right axis",right);af.addRow("Axis/spine width",spine);af.addRow("Tick direction (export)",tickdir);af.addRow("Minor ticks (export)",minor)
-        x_ticks=QtWidgets.QComboBox();x_ticks.addItems(["Auto","Integers","Fixed step"]);x_ticks.setCurrentText(ps.x_tick_mode)
-        y_ticks=QtWidgets.QComboBox();y_ticks.addItems(["Auto","Integers","Fixed step"]);y_ticks.setCurrentText(ps.y_tick_mode)
+        x_ticks=ScrollSafeComboBox();x_ticks.addItems(["Auto","Integers","Fixed step"]);x_ticks.setCurrentText(ps.x_tick_mode)
+        y_ticks=ScrollSafeComboBox();y_ticks.addItems(["Auto","Integers","Fixed step"]);y_ticks.setCurrentText(ps.y_tick_mode)
         x_step=QtWidgets.QDoubleSpinBox();x_step.setDecimals(6);x_step.setRange(.000001,1e9);x_step.setValue(ps.x_tick_step)
         y_step=QtWidgets.QDoubleSpinBox();y_step.setDecimals(6);y_step.setRange(.000001,1e9);y_step.setValue(ps.y_tick_step)
         x_step.setEnabled(ps.x_tick_mode=="Fixed step");y_step.setEnabled(ps.y_tick_mode=="Fixed step")
@@ -3159,11 +3289,11 @@ class MainWindow(QtWidgets.QMainWindow):
         tabs.addTab(axes,"Axes")
 
         legend_w=QtWidgets.QWidget();lf=QtWidgets.QFormLayout(legend_w)
-        legend=QtWidgets.QCheckBox();legend.setChecked(ps.legend_visible);legend_loc=QtWidgets.QComboBox();legend_loc.addItems(["best","upper right","upper left","lower left","lower right","center right","center left","lower center","upper center","center"]);legend_loc.setCurrentText(ps.legend_location);legend_font=QtWidgets.QSpinBox();legend_font.setRange(6,30);legend_font.setValue(ps.legend_font_size)
+        legend=QtWidgets.QCheckBox();legend.setChecked(ps.legend_visible);legend_loc=ScrollSafeComboBox();legend_loc.addItems(["best","upper right","upper left","lower left","lower right","center right","center left","lower center","upper center","center"]);legend_loc.setCurrentText(ps.legend_location);legend_font=QtWidgets.QSpinBox();legend_font.setRange(6,30);legend_font.setValue(ps.legend_font_size)
         lf.addRow("Show legend",legend);lf.addRow("Legend position (export)",legend_loc);lf.addRow("Legend font size",legend_font);tabs.addTab(legend_w,"Legend")
 
         pub=QtWidgets.QWidget();pf=QtWidgets.QFormLayout(pub)
-        science=QtWidgets.QComboBox();science.addItems(["Toolkit default","Science","Nature","IEEE"]);science.setCurrentText(ps.science_style)
+        science=ScrollSafeComboBox();science.addItems(["Toolkit default","Science","Nature","IEEE"]);science.setCurrentText(ps.science_style)
         no_latex=QtWidgets.QCheckBox("Use no-latex override");no_latex.setChecked(ps.use_no_latex);no_latex.setToolTip("Recommended for lab PCs; avoids requiring a LaTeX installation")
         figw=QtWidgets.QDoubleSpinBox();figw.setRange(2,20);figw.setValue(ps.figure_width);figh=QtWidgets.QDoubleSpinBox();figh.setRange(2,20);figh.setValue(ps.figure_height);dpi=QtWidgets.QSpinBox();dpi.setRange(72,1200);dpi.setValue(ps.export_dpi);qt_dpi=QtWidgets.QSpinBox();qt_dpi.setRange(150,1200);qt_dpi.setValue(ps.qt_export_dpi);qt_dpi.setToolTip("Rasterized from the Qt vector scene; default 600 DPI. SVG is always vector.");transparent=QtWidgets.QCheckBox();transparent.setChecked(ps.transparent_export)
         ms_boost=QtWidgets.QCheckBox("Emphasize single-MS trace in Qt export");ms_boost.setChecked(ps.qt_ms_export_emphasis);ms_boost.setToolTip("Full opacity and at least 1.6 screen-pixel stroke, export only; restores the on-screen trace afterward.")
