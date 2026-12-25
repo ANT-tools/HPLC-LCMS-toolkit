@@ -1,3 +1,13 @@
+## v6.1.7 — session I/O performance, background autosave and Spyder lifecycle
+
+- Fast, lossless incremental sessions: v2 `.hplcms` manifest + immutable `.assets` data cache, with shared auto-recovery snapshots.
+- Background save/load workers avoid synchronous disk compression and decompression in the GUI thread.
+- Skip autosaves when no changes were made since the last checkpoint; improve save/close worker safety.
+- Preserve old self-contained v1 sessions; support explicit standalone snapshot and portable-originals copies without replacing the working project.
+- Use IPython/Spyder Qt event-loop integration rather than nested `app.exec()`, with safe relaunch after closing a toolkit window.
+- Include read-only asset-cache diagnostics, opt-in unused-asset cleanup, Qt lifecycle smoke test, and detailed performance audit.
+- No scientific algorithm changes. Windows native GUI verification is required before release to main.
+
 ## v6.1.6
 
 - Protect all MS/General Plot numeric spin boxes from accidental wheel editing (Ctrl+wheel permits intentional changes). Include composition controls.
