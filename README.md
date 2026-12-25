@@ -1,3 +1,7 @@
+# v6.1.7 — session performance and Spyder restart candidate
+
+**New:** nonblocking, content-addressed session autosave and session load; safe reuse of imported MS data; explicit self-contained exports; improved Spyder Qt lifecycle. See [`V617_PERFORMANCE_SESSION_GUIDE.md`](V617_PERFORMANCE_SESSION_GUIDE.md) and [`V617_TOOLKIT_AUDIT.md`](V617_TOOLKIT_AUDIT.md) for caveats and testing. This source release uses your existing Analysis Engines Conda environment. The scientific processing algorithms remain unchanged.
+
 ## v6.1.6 — export defaults and scroll-safe numeric controls
 
 Hover-scrolling numeric controls no longer changes OligoHunter or plotting settings. Newly loaded files set the initial plot title from their source filename; Qt/Matplotlib/OligoHunter exports suggest source-based filenames and reuse the last successful export directory across Spyder sessions. See `V616_EXPORT_WORKFLOW_GUIDE.md`.

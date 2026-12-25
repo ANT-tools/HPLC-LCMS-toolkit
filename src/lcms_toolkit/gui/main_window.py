@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import traceback
+import copy
 
 import numpy as np
 import pandas as pd
@@ -297,7 +298,7 @@ class ChemDrawSelectionDialog(QtWidgets.QDialog):
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.6")
+        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.7")
         self.resize(1500, 900)
 
         self.sequence = None
@@ -360,6 +361,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self._general_plot_signature = None
         self._session_path = None
         self._session_dirty = False
+        self._session_revision = 0
+        self._autosaved_revision = -1
+        self._session_storage_mode = "incremental"
+        self._session_save_worker = None
+        self._session_save_failure = None
+        self._session_save_target = None
+        self._session_save_kind = None
+        self._session_save_new_storage = "incremental"
+        self._session_save_revision = 0
+        self._session_load_worker = None
+        self._session_open_source = None
+        self._session_open_selected = None
+        self._pending_close_after_save = False
         self._session_restoring = False
         self._session_temporary = None
         self._autosave_timer = QtCore.QTimer(self)
@@ -845,11 +859,13 @@ class MainWindow(QtWidgets.QMainWindow):
         open_session_action = file_menu.addAction("Open analysis session…")
         save_session_action = file_menu.addAction("Save session")
         save_as_session_action = file_menu.addAction("Save session as…")
-        save_portable_action = file_menu.addAction("Save portable session with original files…")
+        save_standalone_action = file_menu.addAction("Export self-contained session snapshot…")
+        save_portable_action = file_menu.addAction("Export portable session with original files…")
         save_session_action.setShortcut(QtGui.QKeySequence.StandardKey.Save)
         open_session_action.setShortcut(QtGui.QKeySequence.StandardKey.Open)
         save_session_action.triggered.connect(self._save_session)
         save_as_session_action.triggered.connect(lambda:self._save_session_as(portable=False))
+        save_standalone_action.triggered.connect(lambda:self._save_session_as(standalone=True))
         save_portable_action.triggered.connect(lambda:self._save_session_as(portable=True))
         open_session_action.triggered.connect(self._open_session)
         # Track meaningful user edits for autosave and the unsaved marker. The
@@ -1539,6 +1555,16 @@ class MainWindow(QtWidgets.QMainWindow):
             self.statusBar().showMessage("SciencePlots NOT LOADED: preview is fallback; activate environment and run python -m pip install SciencePlots",15000)
 
     def closeEvent(self,event):
+        # A background worker can still emit a queued callback referencing
+        # this window. Deleting Qt objects while it runs can terminate the
+        # entire Spyder kernel, not merely close a Python window.
+        if self._session_save_worker is not None:
+            self._pending_close_after_save=True
+            self.statusBar().showMessage("Finishing the session save before closing the window.",12000)
+            event.ignore();return
+        if self._loading or self._workers:
+            self.statusBar().showMessage("A data import is still active; close after the import completes.", 12000)
+            event.ignore();return
         if self._session_dirty and (self.sequence is not None or self.general_traces or self.general_datasets):
             choice=QtWidgets.QMessageBox.question(self,"Unsaved analysis progress",
                 "Save your current analysis session before closing?",
@@ -1546,20 +1572,26 @@ class MainWindow(QtWidgets.QMainWindow):
                 QtWidgets.QMessageBox.StandardButton.Save)
             if choice==QtWidgets.QMessageBox.StandardButton.Cancel:
                 event.ignore();return
-            if choice==QtWidgets.QMessageBox.StandardButton.Save and not self._save_session():
-                event.ignore();return
+            if choice==QtWidgets.QMessageBox.StandardButton.Save:
+                if not self._save_session():event.ignore();return
+                if self._session_save_worker is not None:
+                    self._pending_close_after_save=True
+                    event.ignore();return
+        self._autosave_timer.stop()
+        self._auto_peak_timer.stop()
         if self.sequence: cleanup_sequence(self.sequence)
         if self._session_temporary:self._session_temporary.cleanup();self._session_temporary=None
         super().closeEvent(event)
 
     def _mark_session_dirty(self, *_args):
         if self._session_restoring:return
+        self._session_revision += 1
         self._session_dirty = True
         self._session_update_title()
 
     def _session_update_title(self):
         suffix=f" — {self._session_path.name}" if self._session_path else " — unsaved session"
-        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.6"+suffix+(" *" if self._session_dirty else ""))
+        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.7"+suffix+(" *" if self._session_dirty else ""))
 
     def _session_ui_state(self):
         ranges = None
@@ -1611,23 +1643,130 @@ class MainWindow(QtWidgets.QMainWindow):
              mixed_aa_codes=[self.mix_list.item(i).data(QtCore.Qt.ItemDataRole.UserRole)
                               for i in range(self.mix_list.count()) if self.mix_list.item(i).checkState()==QtCore.Qt.CheckState.Checked])
 
-    def _write_session(self, path, *, portable=False, autosave=False):
-        if self._loading:
-            if not autosave:QtWidgets.QMessageBox.warning(self,"Loading in progress","Finish importing data before saving a session.")
+    def _capture_session_snapshot(self):
+        """Collect Qt control values on the GUI thread; move disk work off-thread.
+
+        Numerical arrays and already-parsed MS scans are treated as immutable
+        and are kept by reference; small mutable UI metadata is copied. Data
+        transformations in this toolkit produce new traces instead of writing
+        into imported arrays. This prevents a 500 MB copy in the UI thread.
+        """
+        if self._loading or self._workers:
+            raise RuntimeError("Finish the current data import before saving")
+        datasets=[copy.copy(ds) for ds in self.general_datasets]
+        traces=[]
+        for tr in self.general_traces:
+            clone=copy.copy(tr)
+            clone.processing=list(tr.processing)
+            traces.append(clone)
+        seq=self.sequence
+        if seq is not None:
+            seq=copy.copy(seq)
+            seq.injections=[]
+            for original in self.sequence.injections:
+                clone=copy.copy(original)
+                clone.channels=dict(original.channels)
+                clone.chromatograms=dict(original.chromatograms)
+                clone.metadata=dict(original.metadata)
+                seq.injections.append(clone)
+        return dict(general_traces=traces,general_datasets=datasets,sequence=seq,
+            overlay_traces=[copy.copy(v) for v in self.overlay_traces],
+            annotations=copy.deepcopy(self.annotations),
+            chrom_annotations=copy.deepcopy(self.chrom_annotations),
+            defined_peaks=copy.deepcopy(self.defined_peaks),
+            chrom_defined_peaks=copy.deepcopy(self.chrom_defined_peaks),
+            plot_settings=copy.copy(self.plot_settings),
+            ui_state=copy.deepcopy(self._session_ui_state()),
+            results_df=self._results_df.copy(deep=True),
+            molecule=copy.deepcopy(self.current_molecule),
+            oligo_result=copy.deepcopy(self.oligo_result),
+            chemdraw_molecule=copy.deepcopy(self.chemdraw_molecule))
+
+    def _session_worker_success(self, written):
+        """Runs in the UI thread after an atomic background save succeeds."""
+        kind=self._session_save_kind
+        if kind=="manual":
+            self._autosaved_revision=self._session_save_revision
+            self._session_path=Path(written)
+            self._session_storage_mode=self._session_save_new_storage
+            self._session_dirty=(self._session_revision != self._session_save_revision)
+            self._session_update_title()
+            self._remember_export_directory(written)
+            self.statusBar().showMessage(f"Saved analysis session: {written}",12000)
+        elif kind=="copy":
+            # Exporting a portable copy must not silently replace the active
+            # linked session. Otherwise the next Ctrl+S could turn the
+            # portable project back into a linked one without warning.
+            self._remember_export_directory(written)
+            self.statusBar().showMessage(f"Exported self-contained session copy: {written}",12000)
+        else:
+            self._autosaved_revision=self._session_save_revision
+            self.statusBar().showMessage("Session recovery checkpoint saved",4000)
+
+    def _session_worker_error(self, error):
+        self._session_save_failure=error
+        if self._session_save_kind=="autosave":
+            self.statusBar().showMessage(f"Session autosave failed: {error}",12000)
+        else:
+            self._show_error(RuntimeError(error))
+
+    def _session_worker_finished(self):
+        worker=self._session_save_worker
+        if worker is not None:
+            try:self._workers.remove(worker)
+            except ValueError:pass
+        self._session_save_worker=None
+        self._session_save_kind=None
+        self._session_save_target=None
+        for btn in (self.open_data_btn,self.open_folder_btn,self.open_general_btn):
+            btn.setEnabled(not self._loading)
+        if self._pending_close_after_save:
+            self._pending_close_after_save=False
+            # A failed save or edits made during the save must prompt again.
+            QtCore.QTimer.singleShot(0,self.close)
+
+    def _write_session(self, path, *, portable=False, standalone=False, autosave=False):
+        if self._loading or self._session_save_worker is not None:
+            if not autosave:
+                self.statusBar().showMessage("A data load/save is already active.",10000)
             return False
         try:
-            written=save_project(path, general_traces=self.general_traces,
-                general_datasets=self.general_datasets,sequence=self.sequence,
-                overlay_traces=self.overlay_traces,annotations=self.annotations,
-                chrom_annotations=self.chrom_annotations,defined_peaks=self.defined_peaks,
-                chrom_defined_peaks=self.chrom_defined_peaks,
-                plot_settings=self.plot_settings,ui_state=self._session_ui_state(),
-                results_df=self._results_df,molecule=self.current_molecule,oligo_result=self.oligo_result,
-                chemdraw_molecule=self.chemdraw_molecule,include_originals=portable)
+            snapshot=self._capture_session_snapshot()
+            path=Path(path).expanduser().resolve()
+            if path.suffix.lower()!=EXTENSION:path=path.with_suffix(EXTENSION)
+            # For daily Save/Autosave: a lightweight manifest plus the same
+            # content-addressed .assets directory. For an explicit exported
+            # copy: old-compatible self-contained v1 format, optionally with
+            # original .D files (which can be very large).
+            # If the user explicitly opened a legacy self-contained session,
+            # Ctrl+S must keep it self-contained rather than silently turning
+            # a shareable single file into a linked, two-part project. Save As
+            # creates a new optimized linked session instead.
+            preserve_old=(not autosave and not portable and not standalone
+                          and self._session_path is not None
+                          and path==self._session_path
+                          and self._session_storage_mode=="embedded")
+            incremental=not (portable or standalone or preserve_old)
+            asset_session=self._session_path if autosave and self._session_path else path
+            assets=asset_session.with_suffix(".assets") if incremental else None
+            self._session_save_target=path
+            self._session_save_kind=("autosave" if autosave else "copy" if (portable or standalone) else "manual")
+            self._session_save_new_storage="incremental" if incremental else "embedded"
+            self._session_save_revision=self._session_revision
+            self._session_save_failure=None
+            worker=_FunctionWorker(save_project,path,**snapshot,
+                                   storage="incremental" if incremental else "embedded",
+                                   asset_root=assets,include_originals=portable)
+            self._session_save_worker=worker
+            self._workers.append(worker)
+            worker.signals.result.connect(self._session_worker_success)
+            worker.signals.error.connect(self._session_worker_error)
+            worker.signals.finished.connect(self._session_worker_finished)
+            for btn in (self.open_data_btn,self.open_folder_btn,self.open_general_btn):
+                btn.setEnabled(False)  # Do not replace source data mid-snapshot.
+            self.thread_pool.start(worker)
             if not autosave:
-                self._session_path=written;self._session_dirty=False;self._session_update_title()
-                self._remember_export_directory(written)
-                self.statusBar().showMessage(f"Saved analysis session: {written}",12000)
+                self.statusBar().showMessage(f"Saving session without blocking the plot: {path.name}",6000)
             return True
         except Exception as exc:
             if not autosave:self._show_error(exc)
@@ -1638,21 +1777,22 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._session_path:return self._write_session(self._session_path)
         return self._save_session_as(portable=False)
 
-    def _save_session_as(self,*,portable=False):
+    def _save_session_as(self,*,portable=False,standalone=False):
         if not (self.sequence or self.general_traces or self.general_datasets):
             QtWidgets.QMessageBox.information(self,"Empty session","Load and analyze data before saving a session.")
             return False
         previous=self._export_default_file(
             self._session_path.stem if self._session_path else
             (self._plot_export_basename() + "_session"), ".hplcms")
-        title="Save portable analysis session (includes raw files)" if portable else "Save analysis session"
+        title=("Export portable session (includes original instrument files)" if portable
+               else "Export standalone snapshot" if standalone else "Save analysis session")
         path,_=QtWidgets.QFileDialog.getSaveFileName(self,title,previous,"HPLC/LC-MS sessions (*.hplcms)")
-        return self._write_session(path,portable=portable) if path else False
+        return self._write_session(path,portable=portable,standalone=standalone) if path else False
 
     def _autosave_session(self):
-        # Avoid large embedded-original copies in periodic checkpoints. The
-        # linked snapshot still preserves all currently loaded arrays.
-        if self._session_path is not None and self._session_dirty and not self._loading:
+        if (self._session_path is not None and self._session_dirty
+                and not self._loading and self._session_save_worker is None
+                and self._session_revision > self._autosaved_revision):
             dest=self._session_path.with_name(self._session_path.stem+".autosave.hplcms")
             self._write_session(dest,autosave=True)
 
@@ -1676,17 +1816,50 @@ class MainWindow(QtWidgets.QMainWindow):
                 QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
                 QtWidgets.QMessageBox.StandardButton.Yes)
             if answer==QtWidgets.QMessageBox.StandardButton.Yes:selected=recovery
+        self._set_loading(True,"Loading numerical session data in background…")
+        self._session_open_source=source
+        self._session_open_selected=selected
+        worker=_FunctionWorker(load_project,selected)
+        self._session_load_worker=worker
+        self._workers.append(worker)
+        # Direct QObject-bound slots guarantee Qt delivers UI changes on the
+        # MainWindow's thread rather than invoking a free lambda in a worker.
+        worker.signals.result.connect(self._session_load_ready)
+        worker.signals.error.connect(self._session_load_error)
+        worker.signals.finished.connect(self._session_load_finished)
+        self.thread_pool.start(worker)
+
+    @QtCore.Slot(object)
+    def _session_load_ready(self, project):
+        self._loaded_session_ready(project,self._session_open_source,self._session_open_selected)
+
+    @QtCore.Slot(str)
+    def _session_load_error(self, tb):
+        self._show_error(RuntimeError(tb))
+
+    @QtCore.Slot()
+    def _session_load_finished(self):
+        worker=self._session_load_worker
+        self._session_load_worker=None
+        self._session_open_source=None
+        self._session_open_selected=None
+        if worker is not None:self._load_worker_finished(worker)
+
+    def _loaded_session_ready(self, project, source, selected):
+        """Qt-thread restore; disk reads and array decompression are completed."""
         try:
-            project=load_project(selected)
             self._restore_session(project)
             self._session_path=source
+            self._session_storage_mode=project.storage_mode
             self._session_dirty=(selected!=source)
+            self._session_revision+=1
+            self._autosaved_revision=(self._session_revision-1 if self._session_dirty else self._session_revision)
             self._session_update_title()
-            self.statusBar().showMessage(f"Loaded saved analysis: {selected}",15000)
+            self.statusBar().showMessage(f"Loaded analysis: {selected}",12000)
             if project.warnings:
                 QtWidgets.QMessageBox.warning(self,"Session source warnings","\n".join(project.warnings[:8]))
         except Exception as exc:
-            if 'project' in locals() and project.extraction_directory is not self._session_temporary:
+            if project.extraction_directory is not self._session_temporary:
                 project.cleanup()
             self._show_error(exc)
 

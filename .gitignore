@@ -9,3 +9,13 @@ dist/
 *.png
 *.pdf
 *.svg
+# Analysis sessions and instrument data: never commit private run data.
+*.hplcms
+*.assets/
+*.D/
+*.d/
+*.wdf
+*.WDF
+*.fid
+*.FID
+*.zip
