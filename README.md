@@ -1,3 +1,7 @@
+## v6.1.6 — export defaults and scroll-safe numeric controls
+
+Hover-scrolling numeric controls no longer changes OligoHunter or plotting settings. Newly loaded files set the initial plot title from their source filename; Qt/Matplotlib/OligoHunter exports suggest source-based filenames and reuse the last successful export directory across Spyder sessions. See `V616_EXPORT_WORKFLOW_GUIDE.md`.
+
 ## v6.1.5 — compact annotation workspace and OligoHunter labels
 
 - MS annotation panel now provides separate **Manual annotations**, **Automatic m/z labels**, and **Defined peaks** sub-tabs, so tables no longer compete vertically for space.

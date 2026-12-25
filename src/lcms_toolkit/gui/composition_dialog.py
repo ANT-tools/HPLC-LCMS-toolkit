@@ -10,6 +10,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from PySide6 import QtCore, QtGui, QtWidgets
+from lcms_toolkit.gui.main_window import ScrollSafeSpinBox, ScrollSafeComboBox
 
 from lcms_toolkit.processing.composition import (
     MODES, PLOT_TYPES, TAB10, GLYCINE_COLORS, build_composition,
@@ -45,21 +46,21 @@ class CompositionDialog(QtWidgets.QDialog):
         form = QtWidgets.QFormLayout(side)
         splitter.addWidget(scroll)
 
-        self.dataset = QtWidgets.QComboBox()
+        self.dataset = ScrollSafeComboBox()
         for item in self.datasets:
             self.dataset.addItem(f"{item.name}  [{Path(item.source_path).name}]", str(item.source_path))
         form.addRow("Input General Plot table", self.dataset)
-        self.cycle = QtWidgets.QComboBox()
-        self.replicate = QtWidgets.QComboBox()
+        self.cycle = ScrollSafeComboBox()
+        self.replicate = ScrollSafeComboBox()
         form.addRow("Cycle column", self.cycle)
         form.addRow("Independent reaction ID", self.replicate)
-        self.basis = QtWidgets.QComboBox()
+        self.basis = ScrollSafeComboBox()
         self.basis.addItems(MODES)
         form.addRow("Data represent", self.basis)
-        self.kind = QtWidgets.QComboBox()
+        self.kind = ScrollSafeComboBox()
         self.kind.addItems(PLOT_TYPES)
         form.addRow("Plot type", self.kind)
-        self.palette = QtWidgets.QComboBox()
+        self.palette = ScrollSafeComboBox()
         self.palette.addItems(["Glycine colors", "Matplotlib tab10"])
         form.addRow("Color palette", self.palette)
 
@@ -217,7 +218,7 @@ class CompositionDialog(QtWidgets.QDialog):
             checked = (name in chosen) if chosen is not None else inferred is not None
             item.setCheckState(QtCore.Qt.CheckState.Checked if checked else QtCore.Qt.CheckState.Unchecked)
             self.species_table.setItem(j, 0, item)
-            count = QtWidgets.QSpinBox()
+            count = ScrollSafeSpinBox()
             count.setRange(0, 1000)
             count.setValue(int(self._counts.get(name, inferred or 0)))
             count.setToolTip("Number of glycine residues represented by one molecule. Set explicitly when unknown.")
@@ -328,18 +329,23 @@ class CompositionDialog(QtWidgets.QDialog):
             # Always rebuild with the latest selection; never export stale preview data.
             result = self._build_result()
             ds = self._active_dataset()
-            default = f"{ds.name}_composition_{'area' if self.kind.currentIndex()==1 else 'bars'}.svg"
+            default_stem = f"{ds.name}_composition_{'area' if self.kind.currentIndex()==1 else 'bars'}"
+            policy = self.parent()
+            default = (policy._export_default_file(default_stem, ".svg")
+                       if policy is not None and hasattr(policy, "_export_default_file")
+                       else str(Path.home() / (default_stem + ".svg")))
             path, selected_filter = QtWidgets.QFileDialog.getSaveFileName(
                 self, "Export composition figure and tables", default,
                 "SVG vector (*.svg);;PNG (*.png);;PDF (*.pdf);;TIFF (*.tiff)")
             if not path:
                 return
-            if not Path(path).suffix:
-                suffix = ".png" if "PNG" in selected_filter else ".pdf" if "PDF" in selected_filter else ".tiff" if "TIFF" in selected_filter else ".svg"
-                path += suffix
+            from lcms_toolkit.plotting.qt_export import normalized_save_path
+            path = str(normalized_save_path(path, selected_filter, (".svg", ".png", ".pdf", ".tiff")))
             dest = export_composition(result, path, **self._plot_kwargs())
             from lcms_toolkit.processing.composition import export_metadata
             export_metadata(result, dest, self.settings(), str(ds.source_path))
+            if policy is not None and hasattr(policy, "_remember_export_directory"):
+                policy._remember_export_directory(dest)
             self.description.setText(f"Exported {dest.name}, mean/SD CSV, per-replicate CSV and analysis metadata")
         except Exception as exc:
             QtWidgets.QMessageBox.critical(self, "Export composition plot", str(exc))

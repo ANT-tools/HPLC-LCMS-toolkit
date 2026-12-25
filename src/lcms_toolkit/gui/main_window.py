@@ -48,6 +48,10 @@ from lcms_toolkit.plotting.mpl_renderer import (
 from lcms_toolkit.plotting.qt_export import (
     export_visible_qt_plot, normalized_save_path, default_export_backend,
 )
+from lcms_toolkit.plotting.export_workflow import (
+    export_base_name, filename_stem, preferred_export_directory,
+    source_title_for_injection, suggested_export_path, updated_title,
+)
 from lcms_toolkit.plotting.zoom import zoom_range
 from lcms_toolkit.plotting.overlay import overlay_display_traces
 from lcms_toolkit.analysis.annotations import nearest_peak, annotation_label, strongest_local_peaks
@@ -80,6 +84,26 @@ class ScrollSafeComboBox(QtWidgets.QComboBox):
             super().wheelEvent(event)
         else:
             event.ignore()  # Qt propagates ignored wheel events to the scroll area.
+
+
+class ScrollSafeSpinBox(QtWidgets.QSpinBox):
+    """A hovered spin box must not change a scientific parameter on wheel."""
+
+    def wheelEvent(self, event):
+        if event.modifiers() & QtCore.Qt.KeyboardModifier.ControlModifier:
+            super().wheelEvent(event)  # Explicit Ctrl+wheel is intentional.
+        else:
+            event.ignore()  # Let the enclosing QScrollArea scroll.
+
+
+class ScrollSafeDoubleSpinBox(QtWidgets.QDoubleSpinBox):
+    """Keep neutral masses, time ranges and limits safe while scrolling UI."""
+
+    def wheelEvent(self, event):
+        if event.modifiers() & QtCore.Qt.KeyboardModifier.ControlModifier:
+            super().wheelEvent(event)
+        else:
+            event.ignore()
 
 
 class ControlledAxisItem(pg.AxisItem):
@@ -273,7 +297,7 @@ class ChemDrawSelectionDialog(QtWidgets.QDialog):
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.5")
+        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.6")
         self.resize(1500, 900)
 
         self.sequence = None
@@ -290,6 +314,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._result_raw_columns: list[str] = []
         self._visible_result_columns: set[str] = set()
         self.plot_settings = PlotSettings()
+        self._previous_automatic_title = None
+        # QSettings persists per-user across toolkit versions and Spyder kernels.
+        self._save_prefs = QtCore.QSettings("ANT-tools", "HPLC-LCMS-Toolkit")
         self._spectrum_curve = None
         self._highlight_line = None
         self._annotation_graphics: dict[str, tuple[object, object | None]] = {}
@@ -347,6 +374,48 @@ class MainWindow(QtWidgets.QMainWindow):
         self._update_input_mode()
         self.statusBar().showMessage("Open a run; all supported MS and chromatographic signals will be discovered automatically")
 
+    def _assign_source_plot_title(self, source_name):
+        """Use the source filename by default; never overwrite a custom title."""
+        proposed = str(source_name).strip()
+        if not proposed:
+            return
+        self.plot_settings.title = updated_title(
+            self.plot_settings.title, self._previous_automatic_title, proposed)
+        self._previous_automatic_title = proposed
+
+    def _export_directory(self):
+        return preferred_export_directory(
+            str(self._save_prefs.value("exports/last_directory", "") or ""))
+
+    def _export_default_file(self, stem, extension):
+        return str(suggested_export_path(self._export_directory(), stem, extension))
+
+    def _remember_export_directory(self, saved):
+        """Update only after a successful export, not after Cancel or failure."""
+        directory = Path(saved).expanduser().resolve().parent
+        if directory.is_dir():
+            self._save_prefs.setValue("exports/last_directory", str(directory))
+            self._save_prefs.sync()
+
+    def _plot_export_basename(self, *, result=False):
+        source = self.plot_settings.title
+        if self.injection is not None and self.data_mode != "GENERAL":
+            if not source or source.casefold() in {
+                "mass spectrum", "chromatogram", "general plot", "overlay"}:
+                source = source_title_for_injection(self.injection)
+        if self.data_mode == "GENERAL" and (not source or source.casefold() == "general plot"):
+            selected = self.general_dataset_combo.currentIndex()
+            if 0 <= selected < len(self.general_datasets):
+                source = self.general_datasets[selected].name
+        if self.overlay_active:
+            mode = "overlay"
+        else:
+            mode = self.data_mode
+        if result:
+            return export_base_name(source, "OligoHunter")
+        return export_base_name(source, mode, self.channel.polarity if mode == "MS" and self.channel else "",
+                                overlay=self.overlay_active)
+
     def _build_ui(self):
         central = QtWidgets.QWidget(); self.setCentralWidget(central)
         outer = QtWidgets.QHBoxLayout(central); outer.setContentsMargins(8, 8, 8, 8)
@@ -379,12 +448,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.aggregate_combo = ScrollSafeComboBox(); self.aggregate_combo.addItems(["mean", "sum", "median", "max"])
         form.addRow("Polarity", self.polarity_combo); form.addRow("Aggregate scans", self.aggregate_combo)
         self.auto_peak_labels_check = QtWidgets.QCheckBox("Auto-label strong m/z peaks"); self.auto_peak_labels_check.setChecked(True)
-        self.auto_peak_count_spin = QtWidgets.QSpinBox(); self.auto_peak_count_spin.setRange(1,50); self.auto_peak_count_spin.setValue(12)
-        self.auto_peak_threshold_spin = QtWidgets.QDoubleSpinBox(); self.auto_peak_threshold_spin.setRange(0.0,100.0); self.auto_peak_threshold_spin.setDecimals(1); self.auto_peak_threshold_spin.setValue(2.0); self.auto_peak_threshold_spin.setSuffix(" % base peak")
+        self.auto_peak_count_spin = ScrollSafeSpinBox(); self.auto_peak_count_spin.setRange(1,50); self.auto_peak_count_spin.setValue(12)
+        self.auto_peak_threshold_spin = ScrollSafeDoubleSpinBox(); self.auto_peak_threshold_spin.setRange(0.0,100.0); self.auto_peak_threshold_spin.setDecimals(1); self.auto_peak_threshold_spin.setValue(2.0); self.auto_peak_threshold_spin.setSuffix(" % base peak")
         form.addRow(self.auto_peak_labels_check); form.addRow("Auto-label count", self.auto_peak_count_spin); form.addRow("Minimum label intensity", self.auto_peak_threshold_spin)
         self.full_run_check = QtWidgets.QCheckBox("Use full run"); self.full_run_check.setChecked(True)
-        self.time_start_spin = QtWidgets.QDoubleSpinBox(); self.time_start_spin.setDecimals(4); self.time_start_spin.setRange(0, 1e5); self.time_start_spin.setSuffix(" min")
-        self.time_end_spin = QtWidgets.QDoubleSpinBox(); self.time_end_spin.setDecimals(4); self.time_end_spin.setRange(0, 1e5); self.time_end_spin.setSuffix(" min")
+        self.time_start_spin = ScrollSafeDoubleSpinBox(); self.time_start_spin.setDecimals(4); self.time_start_spin.setRange(0, 1e5); self.time_start_spin.setSuffix(" min")
+        self.time_end_spin = ScrollSafeDoubleSpinBox(); self.time_end_spin.setDecimals(4); self.time_end_spin.setRange(0, 1e5); self.time_end_spin.setSuffix(" min")
         self.time_start_spin.setEnabled(False); self.time_end_spin.setEnabled(False)
         form.addRow(self.full_run_check); form.addRow("Start time", self.time_start_spin); form.addRow("End time", self.time_end_spin)
         lyt.addWidget(self.ms_controls)
@@ -417,7 +486,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.general_dataset_combo = ScrollSafeComboBox(); self.general_x_combo = ScrollSafeComboBox()
         self.general_display_combo = ScrollSafeComboBox(); self.general_display_combo.addItems(["Overlay selected traces", "Separate synchronized plots"])
         self.general_normalize_combo = ScrollSafeComboBox(); self.general_normalize_combo.addItems(["None", "Maximum to 100%", "Area to 1"])
-        self.general_global_offset = QtWidgets.QDoubleSpinBox(); self.general_global_offset.setRange(-1e12,1e12); self.general_global_offset.setDecimals(4); self.general_global_offset.setValue(0.0)
+        self.general_global_offset = ScrollSafeDoubleSpinBox(); self.general_global_offset.setRange(-1e12,1e12); self.general_global_offset.setDecimals(4); self.general_global_offset.setValue(0.0)
         gf.addRow("Dataset", self.general_dataset_combo); gf.addRow("X column", self.general_x_combo); gf.addRow("Display", self.general_display_combo); gf.addRow("Display normalization", self.general_normalize_combo); gf.addRow("Stack offset", self.general_global_offset)
         gv.addLayout(gf)
         gv.addWidget(QtWidgets.QLabel("Y columns")); self.general_y_list=QtWidgets.QListWidget(); self.general_y_list.setMinimumHeight(85); gv.addWidget(self.general_y_list)
@@ -427,8 +496,8 @@ class MainWindow(QtWidgets.QMainWindow):
         gp=QtWidgets.QGroupBox("Non-destructive processing"); gpf=QtWidgets.QFormLayout(gp)
         self.general_reference_combo=ScrollSafeComboBox(); self.general_subtract_btn=QtWidgets.QPushButton("Subtract reference from selected")
         self.general_smooth_combo=ScrollSafeComboBox(); self.general_smooth_combo.addItems(["Savitzky–Golay","Moving average","Gaussian"])
-        self.general_smooth_window=QtWidgets.QSpinBox(); self.general_smooth_window.setRange(3,1001); self.general_smooth_window.setSingleStep(2); self.general_smooth_window.setValue(9)
-        self.general_smooth_poly=QtWidgets.QSpinBox(); self.general_smooth_poly.setRange(1,9); self.general_smooth_poly.setValue(3)
+        self.general_smooth_window=ScrollSafeSpinBox(); self.general_smooth_window.setRange(3,1001); self.general_smooth_window.setSingleStep(2); self.general_smooth_window.setValue(9)
+        self.general_smooth_poly=ScrollSafeSpinBox(); self.general_smooth_poly.setRange(1,9); self.general_smooth_poly.setValue(3)
         self.general_smooth_btn=QtWidgets.QPushButton("Smooth selected")
         gpf.addRow("Reference trace",self.general_reference_combo);gpf.addRow(self.general_subtract_btn);gpf.addRow("Smoothing",self.general_smooth_combo);gpf.addRow("Window",self.general_smooth_window);gpf.addRow("SG polynomial",self.general_smooth_poly);gpf.addRow(self.general_smooth_btn)
         gv.addWidget(gp)
@@ -436,9 +505,9 @@ class MainWindow(QtWidgets.QMainWindow):
         rbf = QtWidgets.QFormLayout(rb)
         self.general_baseline_method = ScrollSafeComboBox()
         self.general_baseline_method.addItems(["AsLS", "Rolling percentile"])
-        self.general_baseline_loglam = QtWidgets.QDoubleSpinBox(); self.general_baseline_loglam.setRange(1, 12); self.general_baseline_loglam.setSingleStep(.5); self.general_baseline_loglam.setDecimals(1); self.general_baseline_loglam.setValue(5.0)
-        self.general_baseline_p = QtWidgets.QDoubleSpinBox(); self.general_baseline_p.setRange(.001, .49); self.general_baseline_p.setDecimals(3); self.general_baseline_p.setSingleStep(.005); self.general_baseline_p.setValue(.01)
-        self.general_baseline_window = QtWidgets.QSpinBox(); self.general_baseline_window.setRange(5, 1001); self.general_baseline_window.setSingleStep(20); self.general_baseline_window.setValue(151)
+        self.general_baseline_loglam = ScrollSafeDoubleSpinBox(); self.general_baseline_loglam.setRange(1, 12); self.general_baseline_loglam.setSingleStep(.5); self.general_baseline_loglam.setDecimals(1); self.general_baseline_loglam.setValue(5.0)
+        self.general_baseline_p = ScrollSafeDoubleSpinBox(); self.general_baseline_p.setRange(.001, .49); self.general_baseline_p.setDecimals(3); self.general_baseline_p.setSingleStep(.005); self.general_baseline_p.setValue(.01)
+        self.general_baseline_window = ScrollSafeSpinBox(); self.general_baseline_window.setRange(5, 1001); self.general_baseline_window.setSingleStep(20); self.general_baseline_window.setValue(151)
         self.general_baseline_button = QtWidgets.QPushButton("Baseline-correct selected trace(s)")
         self.general_baseline_export_btn = QtWidgets.QPushButton("Export selected trace CSV…")
         self.general_baseline_export_btn.setToolTip("Exports the selected raw or corrected trace and a metadata JSON sidecar with processing parameters.")
@@ -471,7 +540,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # Manual mass
         manual = QtWidgets.QWidget(); f = QtWidgets.QFormLayout(manual); f.setContentsMargins(0,0,0,0)
-        self.mass_spin = QtWidgets.QDoubleSpinBox(); self.mass_spin.setDecimals(6); self.mass_spin.setRange(1.0, 100000.0); self.mass_spin.setValue(100.0)
+        self.mass_spin = ScrollSafeDoubleSpinBox(); self.mass_spin.setDecimals(6); self.mass_spin.setRange(1.0, 100000.0); self.mass_spin.setValue(100.0)
         self.manual_name = QtWidgets.QLineEdit("Monomer")
         f.addRow("Name", self.manual_name); f.addRow("Neutral exact mass", self.mass_spin); self.input_stack.addWidget(manual)
 
@@ -522,15 +591,15 @@ class MainWindow(QtWidgets.QMainWindow):
         oligo_layout.addWidget(self.molecule_summary)
 
         search_form = QtWidgets.QFormLayout()
-        self.nmin_spin = QtWidgets.QSpinBox(); self.nmin_spin.setRange(1, 100); self.nmin_spin.setValue(2)
-        self.nmax_spin = QtWidgets.QSpinBox(); self.nmax_spin.setRange(1, 100); self.nmax_spin.setValue(12)
-        self.charge_spin = QtWidgets.QSpinBox(); self.charge_spin.setRange(1, 8); self.charge_spin.setValue(1)
-        self.tolerance_spin = QtWidgets.QDoubleSpinBox(); self.tolerance_spin.setDecimals(4); self.tolerance_spin.setRange(0.0001, 1000); self.tolerance_spin.setValue(0.3)
+        self.nmin_spin = ScrollSafeSpinBox(); self.nmin_spin.setRange(1, 100); self.nmin_spin.setValue(2)
+        self.nmax_spin = ScrollSafeSpinBox(); self.nmax_spin.setRange(1, 100); self.nmax_spin.setValue(12)
+        self.charge_spin = ScrollSafeSpinBox(); self.charge_spin.setRange(1, 8); self.charge_spin.setValue(1)
+        self.tolerance_spin = ScrollSafeDoubleSpinBox(); self.tolerance_spin.setDecimals(4); self.tolerance_spin.setRange(0.0001, 1000); self.tolerance_spin.setValue(0.3)
         self.tolerance_unit_combo = ScrollSafeComboBox(); self.tolerance_unit_combo.addItems(["Da", "ppm"])
         tol_row = QtWidgets.QWidget(); hl = QtWidgets.QHBoxLayout(tol_row); hl.setContentsMargins(0,0,0,0); hl.addWidget(self.tolerance_spin); hl.addWidget(self.tolerance_unit_combo)
         self.isotope_check = QtWidgets.QCheckBox("Evaluate formula-based isotope envelope (supporting evidence only)")
         self.isotope_check.setChecked(False)
-        self.isotope_max_spin = QtWidgets.QSpinBox(); self.isotope_max_spin.setRange(1,6); self.isotope_max_spin.setValue(4)
+        self.isotope_max_spin = ScrollSafeSpinBox(); self.isotope_max_spin.setRange(1,6); self.isotope_max_spin.setValue(4)
         search_form.addRow("Minimum n / length", self.nmin_spin); search_form.addRow("Maximum n / length", self.nmax_spin)
         search_form.addRow("Charge |z|", self.charge_spin); search_form.addRow("Mass tolerance", tol_row)
         search_form.addRow(self.isotope_check); search_form.addRow("Highest isotope", self.isotope_max_spin)
@@ -724,7 +793,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # Overlay manager for MS spectra and HPLC chromatograms.
         self.overlay_page = QtWidgets.QWidget(); overlay_page=self.overlay_page; ov = QtWidgets.QVBoxLayout(overlay_page); ov.setContentsMargins(4,4,4,4)
-        oh = QtWidgets.QHBoxLayout(); self.overlay_norm_combo = ScrollSafeComboBox(); self.overlay_norm_combo.addItems(["Raw", "Each to 100%"]); self.overlay_offset_spin = QtWidgets.QDoubleSpinBox(); self.overlay_offset_spin.setRange(0,1e12); self.overlay_offset_spin.setDecimals(3); self.overlay_offset_spin.setValue(0.0); self.overlay_remove_btn = QtWidgets.QPushButton("Remove selected"); self.overlay_clear_btn = QtWidgets.QPushButton("Clear")
+        oh = QtWidgets.QHBoxLayout(); self.overlay_norm_combo = ScrollSafeComboBox(); self.overlay_norm_combo.addItems(["Raw", "Each to 100%"]); self.overlay_offset_spin = ScrollSafeDoubleSpinBox(); self.overlay_offset_spin.setRange(0,1e12); self.overlay_offset_spin.setDecimals(3); self.overlay_offset_spin.setValue(0.0); self.overlay_remove_btn = QtWidgets.QPushButton("Remove selected"); self.overlay_clear_btn = QtWidgets.QPushButton("Clear")
         oh.addWidget(QtWidgets.QLabel("Normalization")); oh.addWidget(self.overlay_norm_combo); oh.addWidget(QtWidgets.QLabel("Vertical offset")); oh.addWidget(self.overlay_offset_spin); oh.addWidget(self.overlay_remove_btn); oh.addWidget(self.overlay_clear_btn); oh.addStretch(1); ov.addLayout(oh)
         self.overlay_edit_btn = QtWidgets.QPushButton("Edit selected trace…"); oh.insertWidget(6, self.overlay_edit_btn)
         self.overlay_table = QtWidgets.QTableWidget(0,8); self.overlay_table.setHorizontalHeaderLabels(["Visible","Label","Type","Color","Width","Style","Opacity","Own offset"]); self.overlay_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows); self.overlay_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.DoubleClicked | QtWidgets.QAbstractItemView.EditTrigger.EditKeyPressed); self.overlay_table.setAlternatingRowColors(True); ov.addWidget(self.overlay_table,1)
@@ -980,7 +1049,7 @@ class MainWindow(QtWidgets.QMainWindow):
         tr=GeneralTrace(name=wanted,x=x[mask],y=y[mask],x_label=xcol,y_label=ycol,source=source,color=self._general_next_color(),line_width=self.plot_settings.line_width,line_style=self.plot_settings.line_style,opacity=self.plot_settings.opacity)
         self.general_traces.append(tr)
         if first:
-            self.plot_settings.title="General plot";self.plot_settings.xlabel=str(xcol);self.plot_settings.ylabel=str(ycol)
+            self._assign_source_plot_title(Path(ds.source_path).stem);self.plot_settings.xlabel=str(xcol);self.plot_settings.ylabel=str(ycol)
         if draw:
             self._refresh_general_trace_list();self._draw_general(reset_view=True)
         return tr
@@ -1113,7 +1182,7 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.information(self,"Select one trace","Select exactly one trace in the General Plot trace list to export its numerical values.")
             return
         tr=self.general_traces[selected[0]]
-        default=tr.name.replace("/","_").replace("\\","_")+".csv"
+        default=self._export_default_file(tr.name, ".csv")
         path,_=QtWidgets.QFileDialog.getSaveFileName(self,"Export numeric trace CSV",default,"CSV (*.csv)")
         if not path:return
         try:
@@ -1127,6 +1196,7 @@ class MainWindow(QtWidgets.QMainWindow):
                       "processing":list(tr.processing),"points":len(tr.x),"error_display":tr.error_display,"error_origin":tr.error_origin}
             Path(path).with_suffix('.metadata.json').write_text(
                 json.dumps(metadata,indent=2,ensure_ascii=False),encoding='utf-8')
+            self._remember_export_directory(path)
             self.statusBar().showMessage(f"Exported {len(tr.x)} numeric points and processing metadata to {path}")
         except Exception as exc:self._show_error(exc)
 
@@ -1150,10 +1220,10 @@ class MainWindow(QtWidgets.QMainWindow):
         dlg.setWindowTitle("General trace appearance")
         f = QtWidgets.QFormLayout(dlg)
         label = QtWidgets.QLineEdit(tr.name)
-        width = QtWidgets.QDoubleSpinBox(); width.setRange(.1, 12); width.setValue(tr.line_width)
+        width = ScrollSafeDoubleSpinBox(); width.setRange(.1, 12); width.setValue(tr.line_width)
         style = ScrollSafeComboBox(); style.addItems(["Solid", "Dash", "Dot", "Dash-dot"]); style.setCurrentText(tr.line_style)
-        opacity = QtWidgets.QDoubleSpinBox(); opacity.setRange(0, 1); opacity.setSingleStep(.05); opacity.setValue(tr.opacity)
-        offset = QtWidgets.QDoubleSpinBox(); offset.setRange(-1e12, 1e12); offset.setDecimals(4); offset.setValue(tr.vertical_offset)
+        opacity = ScrollSafeDoubleSpinBox(); opacity.setRange(0, 1); opacity.setSingleStep(.05); opacity.setValue(tr.opacity)
+        offset = ScrollSafeDoubleSpinBox(); offset.setRange(-1e12, 1e12); offset.setDecimals(4); offset.setValue(tr.vertical_offset)
         color = QtWidgets.QPushButton(tr.color)
         chosen = {"v": tr.color}
         auto_color = QtWidgets.QCheckBox("Use publication-style color cycle"); auto_color.setChecked(tr.auto_color)
@@ -1171,9 +1241,9 @@ class MainWindow(QtWidgets.QMainWindow):
         mode.setCurrentText(tr.trace_mode or ps.general_trace_mode)
         shape = ScrollSafeComboBox(); shape.addItems(list(MARKERS))
         shape.setCurrentText(tr.marker_shape or ps.general_marker_shape)
-        size = QtWidgets.QDoubleSpinBox(); size.setRange(1, 40); size.setDecimals(1); size.setValue(tr.marker_size if tr.marker_size is not None else ps.general_marker_size)
+        size = ScrollSafeDoubleSpinBox(); size.setRange(1, 40); size.setDecimals(1); size.setValue(tr.marker_size if tr.marker_size is not None else ps.general_marker_size)
         filled = QtWidgets.QCheckBox("Filled symbols"); filled.setChecked(tr.marker_filled if tr.marker_filled is not None else ps.general_marker_filled)
-        edge_width = QtWidgets.QDoubleSpinBox(); edge_width.setRange(0, 8); edge_width.setSingleStep(.2); edge_width.setValue(tr.marker_edge_width if tr.marker_edge_width is not None else ps.general_marker_edge_width)
+        edge_width = ScrollSafeDoubleSpinBox(); edge_width.setRange(0, 8); edge_width.setSingleStep(.2); edge_width.setValue(tr.marker_edge_width if tr.marker_edge_width is not None else ps.general_marker_edge_width)
         edge_color = QtWidgets.QPushButton(tr.marker_edge_color or "Match trace color")
         edge_choice = {"v": tr.marker_edge_color}
         def pick_edge():
@@ -1218,7 +1288,7 @@ class MainWindow(QtWidgets.QMainWindow):
         method=ScrollSafeComboBox();method.addItems(["Y column(s)","Fixed absolute", "Percentage of |Y|", "Replicate statistics", "Remove error bars"])
         visual=ScrollSafeComboBox();visual.addItems(["Bars","Band"])
         if tr.error_display in {"Bars","Band"}:visual.setCurrentText(tr.error_display)
-        err_val=QtWidgets.QDoubleSpinBox();err_val.setRange(0,1e12);err_val.setDecimals(5);err_val.setValue(5);err_val.setSuffix(" units or %")
+        err_val=ScrollSafeDoubleSpinBox();err_val.setRange(0,1e12);err_val.setDecimals(5);err_val.setValue(5);err_val.setSuffix(" units or %")
         stats=ScrollSafeComboBox();stats.addItems(["SD","SEM","95% CI","Range"])
         columns=dataset.numeric_columns if dataset is not None else []
         low=ScrollSafeComboBox();low.addItems(["— select —"]+columns)
@@ -1489,7 +1559,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _session_update_title(self):
         suffix=f" — {self._session_path.name}" if self._session_path else " — unsaved session"
-        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.5"+suffix+(" *" if self._session_dirty else ""))
+        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.6"+suffix+(" *" if self._session_dirty else ""))
 
     def _session_ui_state(self):
         ranges = None
@@ -1556,6 +1626,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 chemdraw_molecule=self.chemdraw_molecule,include_originals=portable)
             if not autosave:
                 self._session_path=written;self._session_dirty=False;self._session_update_title()
+                self._remember_export_directory(written)
                 self.statusBar().showMessage(f"Saved analysis session: {written}",12000)
             return True
         except Exception as exc:
@@ -1571,7 +1642,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if not (self.sequence or self.general_traces or self.general_datasets):
             QtWidgets.QMessageBox.information(self,"Empty session","Load and analyze data before saving a session.")
             return False
-        previous=str(self._session_path) if self._session_path else str(Path.home()/"Analysis_Session.hplcms")
+        previous=self._export_default_file(
+            self._session_path.stem if self._session_path else
+            (self._plot_export_basename() + "_session"), ".hplcms")
         title="Save portable analysis session (includes raw files)" if portable else "Save analysis session"
         path,_=QtWidgets.QFileDialog.getSaveFileName(self,title,previous,"HPLC/LC-MS sessions (*.hplcms)")
         return self._write_session(path,portable=portable) if path else False
@@ -1636,6 +1709,14 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.data_mode="GENERAL"
                 self.ms_controls.setVisible(False);self.hplc_controls.setVisible(False);self.general_controls.setVisible(True)
             self.plot_settings=project.plot_settings
+            # Sessions from older releases may still store the generic
+            # "Mass spectrum" title. Use the restored source name unless
+            # a user-authored plot title was saved intentionally.
+            self._previous_automatic_title=None
+            if project.sequence is not None and self.injection is not None:
+                self._assign_source_plot_title(source_title_for_injection(self.injection))
+            elif project.general_datasets:
+                self._assign_source_plot_title(Path(project.general_datasets[0].source_path).stem)
             self.general_traces=project.general_traces
             self.general_datasets=project.general_datasets
             self.overlay_traces=project.overlay_traces
@@ -1836,6 +1917,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         if not self.sequence or row<0:return
         self.injection=self.sequence.injections[row]
+        self._assign_source_plot_title(source_title_for_injection(self.injection))
         self.channel=None; self.spectrum=None; self.chrom_dataset=None; self.chrom_trace=None; self._spectrum_curve=None; self._spectrum_plot_signature=None; self._hplc_plot_signature=None
         self.hplc_trace_list.clear(); self._hplc_plots=[]; self._hplc_plot_meta=[]; self._hplc_region_items=[]; self._hplc_controls_injection_id=None
         self._rt_region=None; self._rt_region_item=None; self.region_label.setText("No RT region selected")
@@ -2645,11 +2727,17 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _export_results(self):
         if self.oligo_result is None:return
-        path,_=QtWidgets.QFileDialog.getSaveFileName(self,"Export OligoHunter results + interpretation","oligohunter_results.xlsx","Excel workbook (*.xlsx);;CSV + legend sidecar (*.csv)")
+        default=self._export_default_file(self._plot_export_basename(result=True), ".xlsx")
+        path,selected_filter=QtWidgets.QFileDialog.getSaveFileName(
+            self,"Export OligoHunter results + interpretation",default,
+            "Excel workbook (*.xlsx);;CSV + legend sidecar (*.csv)")
         if not path:return
         try:
             columns=[c for c in self._result_raw_columns if c in self._visible_result_columns] if self.export_visible_check.isChecked() else None
-            written=export_oligohunter(self.oligo_result,path,columns=columns); self.statusBar().showMessage("Saved "+", ".join(str(p) for p in written))
+            path=normalized_save_path(path,selected_filter,(".xlsx",".csv"))
+            written=export_oligohunter(self.oligo_result,path,columns=columns)
+            self._remember_export_directory(path)
+            self.statusBar().showMessage("Saved "+", ".join(str(p) for p in written))
         except Exception as exc:self._show_error(exc)
 
     # ---------- Compact MS annotation workspace and bulk marker styling ----------
@@ -3184,10 +3272,10 @@ class MainWindow(QtWidgets.QMainWindow):
         trace=self._overlay_for_row(rows[0].row())
         if trace is None:return
         dlg=QtWidgets.QDialog(self);dlg.setWindowTitle("Trace appearance");form=QtWidgets.QFormLayout(dlg)
-        label=QtWidgets.QLineEdit(trace.name);width=QtWidgets.QDoubleSpinBox();width.setRange(.1,12);width.setDecimals(2);width.setValue(trace.line_width)
+        label=QtWidgets.QLineEdit(trace.name);width=ScrollSafeDoubleSpinBox();width.setRange(.1,12);width.setDecimals(2);width.setValue(trace.line_width)
         style=ScrollSafeComboBox();style.addItems(["Solid","Dash","Dot","Dash-dot"]);style.setCurrentText(trace.line_style)
-        opacity=QtWidgets.QDoubleSpinBox();opacity.setRange(0,1);opacity.setSingleStep(.05);opacity.setValue(trace.opacity)
-        offset=QtWidgets.QDoubleSpinBox();offset.setRange(-1e12,1e12);offset.setDecimals(4);offset.setValue(trace.vertical_offset)
+        opacity=ScrollSafeDoubleSpinBox();opacity.setRange(0,1);opacity.setSingleStep(.05);opacity.setValue(trace.opacity)
+        offset=ScrollSafeDoubleSpinBox();offset.setRange(-1e12,1e12);offset.setDecimals(4);offset.setValue(trace.vertical_offset)
         color_btn=QtWidgets.QPushButton(trace.color);chosen={"value":trace.color}
         def pick():
             c=QtWidgets.QColorDialog.getColor(QtGui.QColor(chosen["value"]),dlg)
@@ -3228,14 +3316,14 @@ class MainWindow(QtWidgets.QMainWindow):
 
         general=QtWidgets.QWidget();gf=QtWidgets.QFormLayout(general)
         title=QtWidgets.QLineEdit(ps.title);xlabel=QtWidgets.QLineEdit(ps.xlabel);ylabel=QtWidgets.QLineEdit(ps.ylabel)
-        font=QtWidgets.QSpinBox();font.setRange(6,36);font.setValue(ps.font_size);title_font=QtWidgets.QSpinBox();title_font.setRange(6,40);title_font.setValue(ps.title_font_size);tick_font=QtWidgets.QSpinBox();tick_font.setRange(6,30);tick_font.setValue(ps.tick_font_size)
+        font=ScrollSafeSpinBox();font.setRange(6,36);font.setValue(ps.font_size);title_font=ScrollSafeSpinBox();title_font.setRange(6,40);title_font.setValue(ps.title_font_size);tick_font=ScrollSafeSpinBox();tick_font.setRange(6,30);tick_font.setValue(ps.tick_font_size)
         grid=QtWidgets.QCheckBox();grid.setChecked(ps.show_grid);logy=QtWidgets.QCheckBox();logy.setChecked(ps.log_y);logy.setEnabled(self.data_mode=="MS" and not self.overlay_active)
         gf.addRow("Title",title);gf.addRow("X label",xlabel);gf.addRow("Y label",ylabel);gf.addRow("Body font size",font);gf.addRow("Title font size",title_font);gf.addRow("Tick font size",tick_font);gf.addRow("Grid",grid);gf.addRow("Log Y display (MS)",logy);tabs.addTab(general,"Labels")
 
         trace_w=QtWidgets.QWidget();tf=QtWidgets.QFormLayout(trace_w)
-        width=QtWidgets.QDoubleSpinBox();width.setRange(.1,12);width.setDecimals(2);width.setValue(ps.line_width)
+        width=ScrollSafeDoubleSpinBox();width.setRange(.1,12);width.setDecimals(2);width.setValue(ps.line_width)
         style=ScrollSafeComboBox();style.addItems(["Solid","Dash","Dot","Dash-dot"]);style.setCurrentText(ps.line_style)
-        opacity=QtWidgets.QDoubleSpinBox();opacity.setRange(0,1);opacity.setSingleStep(.05);opacity.setValue(ps.opacity)
+        opacity=ScrollSafeDoubleSpinBox();opacity.setRange(0,1);opacity.setSingleStep(.05);opacity.setValue(ps.opacity)
         color_btn=QtWidgets.QPushButton(ps.color);chosen={"value":ps.color}
         bg_btn=QtWidgets.QPushButton(ps.background_color);bg={"value":ps.background_color}
         def pick_color(target,button):
@@ -3250,9 +3338,9 @@ class MainWindow(QtWidgets.QMainWindow):
         tf.addRow("Single-trace/default color",color_btn);tf.addRow("Line width",width);tf.addRow("Line style",style);tf.addRow("Opacity",opacity);tf.addRow("Background",bg_btn)
         representation=ScrollSafeComboBox();representation.addItems(["Points only","Lines + points","Lines only"]);representation.setCurrentText(ps.general_trace_mode)
         marker=ScrollSafeComboBox();marker.addItems(list(MARKERS));marker.setCurrentText(ps.general_marker_shape)
-        marker_size=QtWidgets.QDoubleSpinBox();marker_size.setRange(1,30);marker_size.setSingleStep(1);marker_size.setValue(ps.general_marker_size)
+        marker_size=ScrollSafeDoubleSpinBox();marker_size.setRange(1,30);marker_size.setSingleStep(1);marker_size.setValue(ps.general_marker_size)
         marker_fill=QtWidgets.QCheckBox("Filled markers");marker_fill.setChecked(ps.general_marker_filled)
-        marker_edge_width = QtWidgets.QDoubleSpinBox(); marker_edge_width.setRange(0,8); marker_edge_width.setSingleStep(.2); marker_edge_width.setValue(ps.general_marker_edge_width)
+        marker_edge_width = ScrollSafeDoubleSpinBox(); marker_edge_width.setRange(0,8); marker_edge_width.setSingleStep(.2); marker_edge_width.setValue(ps.general_marker_edge_width)
         for widget in (representation,marker,marker_size,marker_fill,marker_edge_width):widget.setEnabled(self.data_mode=="GENERAL")
         tf.addRow("General trace display",representation);tf.addRow("Point marker",marker);tf.addRow("Point size",marker_size);tf.addRow(marker_fill)
         tf.addRow("Marker edge width",marker_edge_width)
@@ -3260,21 +3348,21 @@ class MainWindow(QtWidgets.QMainWindow):
 
         axes=QtWidgets.QWidget();af=QtWidgets.QFormLayout(axes)
         left=QtWidgets.QCheckBox();left.setChecked(ps.show_left_spine);bottom=QtWidgets.QCheckBox();bottom.setChecked(ps.show_bottom_spine);top=QtWidgets.QCheckBox();top.setChecked(ps.show_top_spine);right=QtWidgets.QCheckBox();right.setChecked(ps.show_right_spine)
-        spine=QtWidgets.QDoubleSpinBox();spine.setRange(.2,5);spine.setDecimals(2);spine.setValue(ps.spine_width)
+        spine=ScrollSafeDoubleSpinBox();spine.setRange(.2,5);spine.setDecimals(2);spine.setValue(ps.spine_width)
         tickdir=ScrollSafeComboBox();tickdir.addItems(["out","in","inout"]);tickdir.setCurrentText(ps.tick_direction)
         minor=QtWidgets.QCheckBox();minor.setChecked(ps.show_minor_ticks)
         af.addRow("Left axis",left);af.addRow("Bottom axis",bottom);af.addRow("Top axis",top);af.addRow("Right axis",right);af.addRow("Axis/spine width",spine);af.addRow("Tick direction (export)",tickdir);af.addRow("Minor ticks (export)",minor)
         x_ticks=ScrollSafeComboBox();x_ticks.addItems(["Auto","Integers","Fixed step"]);x_ticks.setCurrentText(ps.x_tick_mode)
         y_ticks=ScrollSafeComboBox();y_ticks.addItems(["Auto","Integers","Fixed step"]);y_ticks.setCurrentText(ps.y_tick_mode)
-        x_step=QtWidgets.QDoubleSpinBox();x_step.setDecimals(6);x_step.setRange(.000001,1e9);x_step.setValue(ps.x_tick_step)
-        y_step=QtWidgets.QDoubleSpinBox();y_step.setDecimals(6);y_step.setRange(.000001,1e9);y_step.setValue(ps.y_tick_step)
+        x_step=ScrollSafeDoubleSpinBox();x_step.setDecimals(6);x_step.setRange(.000001,1e9);x_step.setValue(ps.x_tick_step)
+        y_step=ScrollSafeDoubleSpinBox();y_step.setDecimals(6);y_step.setRange(.000001,1e9);y_step.setValue(ps.y_tick_step)
         x_step.setEnabled(ps.x_tick_mode=="Fixed step");y_step.setEnabled(ps.y_tick_mode=="Fixed step")
         x_ticks.currentTextChanged.connect(lambda v:x_step.setEnabled(v=="Fixed step"))
         y_ticks.currentTextChanged.connect(lambda v:y_step.setEnabled(v=="Fixed step"))
         x_limits_on=QtWidgets.QCheckBox("Manual X range");x_limits_on.setChecked(ps.x_limits is not None)
         y_limits_on=QtWidgets.QCheckBox("Manual Y range");y_limits_on.setChecked(ps.y_limits is not None)
         def bound_spin(value):
-            box=QtWidgets.QDoubleSpinBox();box.setRange(-1e14,1e14);box.setDecimals(6);box.setValue(value);return box
+            box=ScrollSafeDoubleSpinBox();box.setRange(-1e14,1e14);box.setDecimals(6);box.setValue(value);return box
         x_min=bound_spin(ps.x_limits[0] if ps.x_limits else 0);x_max=bound_spin(ps.x_limits[1] if ps.x_limits else 10)
         y_min=bound_spin(ps.y_limits[0] if ps.y_limits else 0);y_max=bound_spin(ps.y_limits[1] if ps.y_limits else 100)
         for toggle,low,high in ((x_limits_on,x_min,x_max),(y_limits_on,y_min,y_max)):
@@ -3289,13 +3377,13 @@ class MainWindow(QtWidgets.QMainWindow):
         tabs.addTab(axes,"Axes")
 
         legend_w=QtWidgets.QWidget();lf=QtWidgets.QFormLayout(legend_w)
-        legend=QtWidgets.QCheckBox();legend.setChecked(ps.legend_visible);legend_loc=ScrollSafeComboBox();legend_loc.addItems(["best","upper right","upper left","lower left","lower right","center right","center left","lower center","upper center","center"]);legend_loc.setCurrentText(ps.legend_location);legend_font=QtWidgets.QSpinBox();legend_font.setRange(6,30);legend_font.setValue(ps.legend_font_size)
+        legend=QtWidgets.QCheckBox();legend.setChecked(ps.legend_visible);legend_loc=ScrollSafeComboBox();legend_loc.addItems(["best","upper right","upper left","lower left","lower right","center right","center left","lower center","upper center","center"]);legend_loc.setCurrentText(ps.legend_location);legend_font=ScrollSafeSpinBox();legend_font.setRange(6,30);legend_font.setValue(ps.legend_font_size)
         lf.addRow("Show legend",legend);lf.addRow("Legend position (export)",legend_loc);lf.addRow("Legend font size",legend_font);tabs.addTab(legend_w,"Legend")
 
         pub=QtWidgets.QWidget();pf=QtWidgets.QFormLayout(pub)
         science=ScrollSafeComboBox();science.addItems(["Toolkit default","Science","Nature","IEEE"]);science.setCurrentText(ps.science_style)
         no_latex=QtWidgets.QCheckBox("Use no-latex override");no_latex.setChecked(ps.use_no_latex);no_latex.setToolTip("Recommended for lab PCs; avoids requiring a LaTeX installation")
-        figw=QtWidgets.QDoubleSpinBox();figw.setRange(2,20);figw.setValue(ps.figure_width);figh=QtWidgets.QDoubleSpinBox();figh.setRange(2,20);figh.setValue(ps.figure_height);dpi=QtWidgets.QSpinBox();dpi.setRange(72,1200);dpi.setValue(ps.export_dpi);qt_dpi=QtWidgets.QSpinBox();qt_dpi.setRange(150,1200);qt_dpi.setValue(ps.qt_export_dpi);qt_dpi.setToolTip("Rasterized from the Qt vector scene; default 600 DPI. SVG is always vector.");transparent=QtWidgets.QCheckBox();transparent.setChecked(ps.transparent_export)
+        figw=ScrollSafeDoubleSpinBox();figw.setRange(2,20);figw.setValue(ps.figure_width);figh=ScrollSafeDoubleSpinBox();figh.setRange(2,20);figh.setValue(ps.figure_height);dpi=ScrollSafeSpinBox();dpi.setRange(72,1200);dpi.setValue(ps.export_dpi);qt_dpi=ScrollSafeSpinBox();qt_dpi.setRange(150,1200);qt_dpi.setValue(ps.qt_export_dpi);qt_dpi.setToolTip("Rasterized from the Qt vector scene; default 600 DPI. SVG is always vector.");transparent=QtWidgets.QCheckBox();transparent.setChecked(ps.transparent_export)
         ms_boost=QtWidgets.QCheckBox("Emphasize single-MS trace in Qt export");ms_boost.setChecked(ps.qt_ms_export_emphasis);ms_boost.setToolTip("Full opacity and at least 1.6 screen-pixel stroke, export only; restores the on-screen trace afterward.")
         match_ms=QtWidgets.QCheckBox("Match visible Qt zoom in MS Matplotlib export")
         match_ms.setChecked(ps.mpl_ms_match_qt_view)
@@ -3309,9 +3397,12 @@ class MainWindow(QtWidgets.QMainWindow):
             return PlotSettings(title=title.text(),xlabel=xlabel.text(),ylabel=ylabel.text(),line_width=width.value(),line_style=style.currentText(),opacity=opacity.value(),font_size=font.value(),title_font_size=title_font.value(),tick_font_size=tick_font.value(),show_grid=grid.isChecked(),log_y=logy.isChecked(),color=chosen["value"],background_color=bg["value"],show_top_spine=top.isChecked(),show_right_spine=right.isChecked(),show_left_spine=left.isChecked(),show_bottom_spine=bottom.isChecked(),spine_width=spine.value(),tick_direction=tickdir.currentText(),show_minor_ticks=minor.isChecked(),legend_visible=legend.isChecked(),legend_location=legend_loc.currentText(),legend_font_size=legend_font.value(),science_style=science.currentText(),use_no_latex=no_latex.isChecked(),figure_width=figw.value(),figure_height=figh.value(),export_dpi=dpi.value(),qt_export_dpi=qt_dpi.value(),qt_ms_export_emphasis=ms_boost.isChecked(),mpl_ms_match_qt_view=match_ms.isChecked(),transparent_export=transparent.isChecked(),general_trace_mode=representation.currentText(),general_marker_shape=marker.currentText(),general_marker_size=marker_size.value(),general_marker_filled=marker_fill.isChecked(),general_marker_edge_width=marker_edge_width.value(),x_tick_mode=x_ticks.currentText(),x_tick_step=x_step.value(),y_tick_mode=y_ticks.currentText(),y_tick_step=y_step.value(),x_limits=(x_min.value(),x_max.value()) if x_limits_on.isChecked() else None,y_limits=(y_min.value(),y_max.value()) if y_limits_on.isChecked() else None)
 
         def save_style():
-            path,_=QtWidgets.QFileDialog.getSaveFileName(dlg,"Save plot style","plot_style.json","Plot style (*.json)")
+            path,_=QtWidgets.QFileDialog.getSaveFileName(
+                dlg,"Save plot style",self._export_default_file(self._plot_export_basename()+"_style",".json"),"Plot style (*.json)")
             if path:
-                try:collect().save(path)
+                try:
+                    collect().save(path)
+                    self._remember_export_directory(path)
                 except Exception as exc:self._show_error(exc)
         def load_style():
             path,_=QtWidgets.QFileDialog.getOpenFileName(dlg,"Load plot style","","Plot style (*.json)")
@@ -3416,7 +3507,7 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.information(self, "No plot", "Load or select a trace before exporting.")
             return
         path, selected_filter = QtWidgets.QFileDialog.getSaveFileName(
-            self, "Export current Qt view", "current_view.png",
+            self, "Export current Qt view", self._export_default_file(self._plot_export_basename(), ".png"),
             "Qt-style high-resolution PNG (*.png);;Qt vector SVG (*.svg)")
         if not path:
             return
@@ -3433,13 +3524,14 @@ class MainWindow(QtWidgets.QMainWindow):
                 ms_trace=(self._spectrum_curve if self.data_mode=="MS" and not self.overlay_active
                           and self.plot_settings.qt_ms_export_emphasis else None),
             )
+            self._remember_export_directory(saved)
             self.statusBar().showMessage(f"Saved Qt plot ({self.plot_settings.qt_export_dpi} DPI for PNG): {saved}", 10000)
         except Exception as exc:
             self._show_error(exc)
 
     def _export_plot(self):
         if self._current_xy() is None:return
-        default="overlay.png" if self.overlay_active else ("general_plot.png" if self.data_mode=="GENERAL" else ("chromatogram.png" if self.data_mode=="HPLC" else "spectrum.png"))
+        default=self._export_default_file(self._plot_export_basename(), ".png")
         path,selected_filter=QtWidgets.QFileDialog.getSaveFileName(self,"Export publication figure",default,"PNG (*.png);;PDF (*.pdf);;SVG (*.svg);;TIFF (*.tiff *.tif)")
         if not path:return
         try:
@@ -3583,6 +3675,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     fig.savefig(path, dpi=ps.export_dpi, transparent=ps.transparent_export)
                 finally:
                     plt.close(fig)
+                self._remember_export_directory(path)
                 self.statusBar().showMessage(f"Saved publication figure: {path}", 10000)
         except Exception as exc:self._show_error(exc)
 

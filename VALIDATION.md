@@ -156,3 +156,10 @@ If a GUI item fails, copy **Help → System diagnostics** plus the traceback/err
 - Automatic m/z labels have a per-spectrum manual Show/Hide control table; the settings are saved as `hidden_auto_mz` in session `ui_state`.
 - Matplotlib respects these hidden-auto-label preferences and exact user-edited manual text positions.
 - No pyqtgraph/PySide6 installation was available in the build runner; actual Windows GUI interaction and Qt SVG/PNG exporting remain unverified.
+
+## v6.1.6 source-based exports and scroll-safe numeric inputs
+
+- Source compilation: passed.
+- Pytest: **168 passed, 5 skipped**, including one new Qt smoke test skipped in the headless environment.
+- Actual Windows/Spyder wheel propagation, `QSettings` native persistence and file dialogs require user validation; see `tools/check_v616_export_prefs_windows.py`.
+- No changes to scientific peak matching or quantitative algorithms.

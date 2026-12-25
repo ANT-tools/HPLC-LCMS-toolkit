@@ -1,3 +1,11 @@
+## v6.1.6
+
+- Protect all MS/General Plot numeric spin boxes from accidental wheel editing (Ctrl+wheel permits intentional changes). Include composition controls.
+- Set automatic plot titles from imported run filenames while preserving custom plot titles and existing scientific data.
+- Suggest source-based filenames for Qt, Matplotlib and OligoHunter exports, including the sample/polarity.
+- Save last export directory in user-scoped QSettings and reuse it in all export dialogs (including composition, trace CSV, style presets and session Save As); fallback to user Documents, not code directory.
+- Add pure-Python regression tests and optional Windows Qt smoke test.
+
 ## v6.1.5 — compact annotation workspace and OligoHunter labels
 
 - MS annotation panel now provides separate **Manual annotations**, **Automatic m/z labels**, and **Defined peaks** sub-tabs, so tables no longer compete vertically for space.
