@@ -1,3 +1,9 @@
+# v6.2.0 — Terminal initiators and end-specific oligomer mass search
+
+**New:** OligoHunter supports N-terminal pyroglutamic acid, N-acetylated amino-acid starter residues, methyl ester amino-acid end residues, direct acetyl and methyl ester caps, and custom formula/mass terminal groups. Search both modified and unmodified oligomers if desired. Full formula/isotope predictions and `.hplcms` session state preserve terminal choices. Read [`V620_TERMINAL_INITIATORS_GUIDE.md`](V620_TERMINAL_INITIATORS_GUIDE.md).
+
+**Compatibility:** This is a Python/Spyder development build on v6.1.7. Run in your existing Analysis Engines Conda environment, not a new environment. The Qt GUI still needs Windows validation. Do not overwrite your known-good version.
+
 # v6.1.7 — session performance and Spyder restart candidate
 
 **New:** nonblocking, content-addressed session autosave and session load; safe reuse of imported MS data; explicit self-contained exports; improved Spyder Qt lifecycle. See [`V617_PERFORMANCE_SESSION_GUIDE.md`](V617_PERFORMANCE_SESSION_GUIDE.md) and [`V617_TOOLKIT_AUDIT.md`](V617_TOOLKIT_AUDIT.md) for caveats and testing. This source release uses your existing Analysis Engines Conda environment. The scientific processing algorithms remain unchanged.

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hplc-lcms-toolkit"
-version = "6.1.7"
+version = "6.2.0"
 description = "Unified Agilent HPLC/LC-MS toolkit with OligoHunter, linked LC-MS navigation, stacked DAD views, OligoHunter and standalone general scientific plotting"
 requires-python = ">=3.10"
 dependencies = [

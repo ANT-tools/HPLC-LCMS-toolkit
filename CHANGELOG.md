@@ -1,3 +1,13 @@
+## v6.2.0 — Terminal chemistry for OligoHunter
+
+- Model one optional N-terminal group and one optional C-terminal group for a repeat-unit series or mixed-amino-acid composition.
+- Distinguish **full terminal building blocks** (one added residue and one extra −H2O) from **additive caps** (elemental delta only, no extra condensation).
+- Presets: pyroglutamic acid; N-acetyl cap; N-acetylated amino acids from the installed 20+ AA library; C-terminal methyl ester; methyl-esterified amino acids from that library.
+- Custom terminal building blocks and end caps from empirical formula or exact neutral mass; mass-only predictions omit theoretical isotope matching.
+- New `n_terminal`, `c_terminal`, and `total_residues` OligoHunter table fields and terminal chemistry metadata in workbook / CSV legend.
+- GUI entry via **Initiators / terminal caps…**, stores settings in `.hplcms` sessions, optional search of both modified and ordinary chains.
+- Existing unmodified mass formulas and scientific classification thresholds are unchanged.
+
 ## v6.1.7 — session I/O performance, background autosave and Spyder lifecycle
 
 - Fast, lossless incremental sessions: v2 `.hplcms` manifest + immutable `.assets` data cache, with shared auto-recovery snapshots.
