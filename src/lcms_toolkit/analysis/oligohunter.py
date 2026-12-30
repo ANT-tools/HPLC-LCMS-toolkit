@@ -433,7 +433,8 @@ def add_terminals_to_target(target: SearchTarget, *,
         raise ValueError("Bond loss must be H2O or NH3")
     name=(n_terminal.label+'–' if n_terminal else '')+target.label
     if c_terminal:
-        if bond_loss_formula=='NH3' and name.endswith('–NH₂'):
+        if (bond_loss_formula=='NH3' and name.endswith('–NH₂') and
+            (c_terminal.kind=='block' or c_terminal.name=='C-terminal methyl ester')):
             # Substituting/adding a final C-terminal residue removes the
             # original CONH2, so never report both terminal groups at once.
             name=name[:-len('–NH₂')]

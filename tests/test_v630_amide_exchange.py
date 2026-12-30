@@ -95,6 +95,17 @@ def test_direct_c_ester_on_amide_is_conversion_not_add_ch2():
     assert formula_masses(f)[0]==pytest.approx(expected,abs=1e-7)
 
 
+def test_custom_end_cap_does_not_silently_replace_carboxamide_terminus():
+    from lcms_toolkit.chemistry.termini import custom_group
+    base=amide_molecule(aa('Gly'))
+    f=amide_oligomer_formula(base.formula,2)
+    target=SearchTarget('Gly₂–NH₂',formula_masses(f)[0],formula=f,n=2,total_residues=2)
+    custom=custom_group(name='Unknown additive C cap',label='Q',position='C',kind='cap',formula='C2H2')
+    modified=add_terminals_to_target(target,c_terminal=custom,bond_loss_formula='NH3')
+    assert modified.label=='Gly₂–NH₂–Q'
+    assert modified.total_residues==2
+
+
 def test_custom_error_handling_and_negative_formula_guard():
     with pytest.raises(ValueError, match='free alpha-carboxyl'):
         amino_acid_amide_formula('C2H7N')
