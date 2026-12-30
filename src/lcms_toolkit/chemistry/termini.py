@@ -147,3 +147,69 @@ def terminal_from_settings(row: Mapping | None) -> TerminalGroup | None:
     return TerminalGroup(name=str(row['name']),label=str(row['label']),
                          position=str(row['position']),kind=str(row['kind']),
                          exact_mass=float(row['exact_mass']),formula=row.get('formula'))
+
+
+def amide_terminal_product(base_mass: float, n: int, *, base_formula: str | None = None,
+                           n_term: TerminalGroup | None = None,
+                           c_term: TerminalGroup | None = None) -> tuple[float, str | None, int]:
+    """Couple N/C terminal groups to an NH3-exchange alpha-amino-acid amide chain.
+
+    Base linkages: (n-1)*NH3. An N-terminal full acid starter such as pGlu
+    loses H2O on coupling to the chain's alpha amine. A C-terminal free
+    amino ester adds through aminolysis of chain-CONH2 and loses NH3.
+    Direct N caps are formula additions. The catalogue C-methyl-ester cap
+    converts the final CONH2 to COOMe (net +C+H+O-N), *not* +CH2.
+    """
+    from .amides import AMMONIA_MASS, subtract_ammonia
+    from .formula import subtract_water
+    if not isinstance(n,int) or isinstance(n,bool) or n < 1:
+        raise ValueError("n must be an integer >= 1")
+    if not isfinite(base_mass) or base_mass <= 0:
+        raise ValueError("Invalid base mass")
+    if n_term is not None and n_term.position != 'N':
+        raise ValueError('N-terminal selection has wrong position')
+    if c_term is not None and c_term.position != 'C':
+        raise ValueError('C-terminal selection has wrong position')
+    groups=[g for g in (n_term,c_term) if g is not None]
+    n_water = int(n_term is not None and n_term.kind == 'block')
+    n_ammonia=n-1+int(c_term is not None and c_term.kind == 'block')
+    # 'OMe' is the built-in direct ester conversion, not an extra CH2 on CONH2.
+    ester_conversion=(c_term is not None and c_term.kind=='cap'
+                      and c_term.name=='C-terminal methyl ester'
+                      and c_term.formula=='CH2')
+    correction=(formula_masses('O')[0]-formula_masses('N')[0]
+                -formula_masses('H')[0]) if ester_conversion else 0.0
+    total=n*base_mass+sum(g.exact_mass for g in groups)-n_ammonia*AMMONIA_MASS-n_water*formula_masses('H2O')[0]+correction
+    if not isfinite(total) or total <= 0:
+        raise ValueError('Terminal product has a non-positive mass')
+    formula=None
+    if base_formula and all(g.formula is not None for g in groups):
+        counts={e:k*n for e,k in parse_formula(base_formula).items()}
+        counts=add_formula_counts(counts,*[parse_formula(g.formula) for g in groups])
+        counts=subtract_ammonia(counts,n_ammonia)
+        counts=subtract_water(counts,n_water)
+        if ester_conversion:
+            # The catalogue's CH2 increment presumes a free-acid terminus.
+            # A base amide first needs CONH2 -> COOH, a delta of +O-N-H.
+            counts['O']=counts.get('O',0)+1
+            counts['N']=counts.get('N',0)-1
+            counts['H']=counts.get('H',0)-1
+            if counts['N'] < 0 or counts['H'] < 0:
+                raise ValueError('C-terminal methyl ester conversion is incompatible with formula')
+        formula=hill_formula(counts)
+        total=formula_masses(formula)[0]
+    return total,formula,n+sum(g.extra_residues for g in groups)
+
+
+def amide_terminal_series_label(base_label:str,n:int,*,n_term:TerminalGroup|None=None,
+                                c_term:TerminalGroup|None=None)->str:
+    """Show final functional terminus; never label substituted -CONH2 as intact."""
+    sub=str(n).translate(str.maketrans('0123456789','₀₁₂₃₄₅₆₇₈₉'))
+    left=f'{n_term.label}–' if n_term else ''
+    if c_term is None:
+        right='–NH₂'
+    elif c_term.kind=='cap' and c_term.name!='C-terminal methyl ester':
+        right=f'–NH₂–{c_term.label}'  # user-specified additive; exact structure unknown
+    else:
+        right=f'–{c_term.label}'
+    return f'{left}{base_label}{sub}{right}'

@@ -11,7 +11,9 @@ from lcms_toolkit.core.models import MSChannel
 from lcms_toolkit.processing.aggregate import AggregatedSpectrum
 from lcms_toolkit.chemistry.formula import MoleculeDefinition, formula_masses, oligomer_formula
 from lcms_toolkit.chemistry.isotopes import theoretical_isotope_envelope
-from lcms_toolkit.chemistry.termini import TerminalGroup, terminal_product, terminal_series_label
+from lcms_toolkit.chemistry.termini import (TerminalGroup, terminal_product, terminal_series_label,
+    amide_terminal_product, amide_terminal_series_label)
+from lcms_toolkit.chemistry.amides import AMMONIA_MASS, amide_oligomer_formula, amide_oligomer_mass
 
 WATER_MASS = 18.010565
 PROTON_MASS = 1.007276466621
@@ -105,6 +107,8 @@ class OligoHunterResult:
     isotope_matching: bool = False
     search_mode: str = "oligomer series"
     water_mass: float = WATER_MASS
+    bond_loss_formula: str = "H2O"
+    bond_loss_mass: float = WATER_MASS
     settings: dict[str, str] = field(default_factory=dict)
 
     def dataframe(self) -> pd.DataFrame:
@@ -296,7 +300,10 @@ def search_targets(
     monomer_formula: str | None = None,
     n_min: int = 1,
     n_max: int = 1,
+    bond_loss_formula: str = "H2O",
 ) -> OligoHunterResult:
+    if bond_loss_formula not in {"H2O", "NH3"}:
+        raise ValueError("Bond loss must be H2O or NH3")
     targets = list(targets)
     if not targets:
         raise ValueError("No OligoHunter targets were generated")
@@ -387,7 +394,11 @@ def search_targets(
         charge=charge,
         isotope_matching=isotope_matching,
         search_mode=search_mode,
+        bond_loss_formula=bond_loss_formula,
+        bond_loss_mass=AMMONIA_MASS if bond_loss_formula=="NH3" else WATER_MASS,
         settings={
+            "condensation_loss_formula":bond_loss_formula,
+            "condensation_loss_exact_mass":f"{(AMMONIA_MASS if bond_loss_formula=='NH3' else WATER_MASS):.9f}",
             "search_mode": search_mode,
             "polarity": polarity,
             "charge": str(charge),
@@ -401,7 +412,8 @@ def search_targets(
 def add_terminals_to_target(target: SearchTarget, *,
                             n_terminal: TerminalGroup | None = None,
                             c_terminal: TerminalGroup | None = None,
-                            water_mass: float = WATER_MASS) -> SearchTarget:
+                            water_mass: float = WATER_MASS,
+                            bond_loss_formula: str = "H2O") -> SearchTarget:
     """Attach a terminal group to an already-condensed composition/sequence.
 
     `target.n` remains the existing number of repeat residues, so the
@@ -409,11 +421,23 @@ def add_terminals_to_target(target: SearchTarget, *,
     """
     if n_terminal is None and c_terminal is None:
         return target
-    neutral,formula,residues=terminal_product(
-        target.neutral_mass,1,base_formula=target.formula,
-        n_term=n_terminal,c_term=c_terminal,water_mass=water_mass)
+    if bond_loss_formula == "NH3":
+        neutral,formula,residues=amide_terminal_product(
+            target.neutral_mass,1,base_formula=target.formula,
+            n_term=n_terminal,c_term=c_terminal)
+    elif bond_loss_formula == "H2O":
+        neutral,formula,residues=terminal_product(
+            target.neutral_mass,1,base_formula=target.formula,
+            n_term=n_terminal,c_term=c_terminal,water_mass=water_mass)
+    else:
+        raise ValueError("Bond loss must be H2O or NH3")
     name=(n_terminal.label+'–' if n_terminal else '')+target.label
     if c_terminal:
+        if (bond_loss_formula=='NH3' and name.endswith('–NH₂') and
+            (c_terminal.kind=='block' or c_terminal.name=='C-terminal methyl ester')):
+            # Substituting/adding a final C-terminal residue removes the
+            # original CONH2, so never report both terminal groups at once.
+            name=name[:-len('–NH₂')]
         name+='–'+c_terminal.label
     return SearchTarget(
         label=name,neutral_mass=neutral,formula=formula,
@@ -445,11 +469,15 @@ def run_oligohunter(
     n_terminal: TerminalGroup | None = None,
     c_terminal: TerminalGroup | None = None,
     include_unmodified: bool = False,
+    bond_loss_formula: str = "H2O",
 ) -> OligoHunterResult:
     if not math.isfinite(monomer_mass) or monomer_mass <= 0:
         raise ValueError("monomer mass must be positive and finite")
     if n_min < 1 or n_max < n_min:
         raise ValueError("invalid oligomer range")
+    if bond_loss_formula not in {"H2O","NH3"}:
+        raise ValueError("Bond loss must be H2O or NH3")
+    amide_exchange = bond_loss_formula == "NH3"
 
     targets = []
     modified = n_terminal is not None or c_terminal is not None
@@ -459,24 +487,39 @@ def run_oligohunter(
         # formulas, sequences and manually named units retain their names.
         from lcms_toolkit.chemistry.amino_acids import amino_acid_library
         for aa in amino_acid_library():
-            if monomer_name.casefold() in {aa.name.casefold(),aa.three.casefold()}:
+            if monomer_name.casefold() in {aa.name.casefold(),aa.three.casefold(),
+                                          f"{aa.name} amide".casefold()}:
                 label_base=aa.three
                 break
     for n in range(n_min, n_max + 1):
         if modified:
-            neutral,formula,residues = terminal_product(
-                monomer_mass,n,base_formula=monomer_formula,
-                n_term=n_terminal,c_term=c_terminal,water_mass=water_mass)
+            if amide_exchange:
+                neutral,formula,residues=amide_terminal_product(
+                    monomer_mass,n,base_formula=monomer_formula,
+                    n_term=n_terminal,c_term=c_terminal)
+            else:
+                neutral,formula,residues = terminal_product(
+                    monomer_mass,n,base_formula=monomer_formula,
+                    n_term=n_terminal,c_term=c_terminal,water_mass=water_mass)
             targets.append(SearchTarget(
-                label=terminal_series_label(label_base,n,n_term=n_terminal,c_term=c_terminal),
+                label=(amide_terminal_series_label(label_base,n,n_term=n_terminal,c_term=c_terminal)
+                       if amide_exchange else terminal_series_label(label_base,n,n_term=n_terminal,c_term=c_terminal)),
                 neutral_mass=neutral,formula=formula,n=n,
                 n_terminal=n_terminal.label if n_terminal else None,
                 c_terminal=c_terminal.label if c_terminal else None,
                 total_residues=residues))
         if not modified or include_unmodified:
-            formula = oligomer_formula(monomer_formula, n) if monomer_formula else None
-            neutral = formula_masses(formula)[0] if formula else neutral_oligomer_mass(monomer_mass,n,water_mass)
-            targets.append(SearchTarget(label=f"{monomer_name} × {n}", neutral_mass=neutral, formula=formula,
+            formula = (amide_oligomer_formula(monomer_formula,n) if amide_exchange else oligomer_formula(monomer_formula,n)) if monomer_formula else None
+            neutral = formula_masses(formula)[0] if formula else (amide_oligomer_mass(monomer_mass,n) if amide_exchange else neutral_oligomer_mass(monomer_mass,n,water_mass))
+            if amide_exchange:
+                from lcms_toolkit.chemistry.amino_acids import amino_acid_library
+                aa = next((a for a in amino_acid_library() if monomer_name.casefold() in
+                           {f"{a.name} amide".casefold(),a.name.casefold(),a.three.casefold()}),None)
+                short=aa.three if aa else monomer_name.replace(" amide", "")
+                label=amide_terminal_series_label(short,n)
+            else:
+                label=f"{monomer_name} × {n}"
+            targets.append(SearchTarget(label=label, neutral_mass=neutral, formula=formula,
                                         n=n,total_residues=n))
 
     result = search_targets(
@@ -489,14 +532,24 @@ def run_oligohunter(
         tolerance_unit=tolerance_unit,
         isotope_matching=isotope_matching,
         isotope_max_index=isotope_max_index,
-        search_mode="terminal-modified oligomer series" if modified else "oligomer series",
+        search_mode=(("terminal-modified amide-exchange series" if modified else "amide-exchange oligomer series")
+                     if amide_exchange else ("terminal-modified oligomer series" if modified else "oligomer series")),
         monomer_name=monomer_name,
         monomer_mass=monomer_mass,
         monomer_formula=monomer_formula,
         n_min=n_min,
         n_max=n_max,
+        bond_loss_formula=bond_loss_formula,
     )
     result.water_mass = water_mass
+    result.bond_loss_formula=bond_loss_formula
+    result.bond_loss_mass=AMMONIA_MASS if amide_exchange else water_mass
+    result.settings.update({
+        "monomer_chemistry": "alpha-amino-acid carboxamide (CONH2)" if amide_exchange else "free amino-acid acid (COOH)",
+        "condensation_loss_formula": bond_loss_formula,
+        "condensation_loss_exact_mass": f"{result.bond_loss_mass:.9f}",
+        "condensation_mechanism": "amine substitution at carboxamide, loss of NH3" if amide_exchange else "peptide dehydration, loss of H2O",
+    })
     if modified:
         from dataclasses import asdict
         import json

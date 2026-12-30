@@ -40,7 +40,8 @@ def export_oligohunter(result: OligoHunterResult, path: str | Path, *, columns: 
                 "Charge": result.charge,
                 "Tolerance": result.tolerance,
                 "Tolerance unit": result.tolerance_unit,
-                "Water loss mass": result.water_mass,
+                "Condensation loss formula": result.bond_loss_formula,
+                "Condensation loss mass (Da)": result.bond_loss_mass,
                 "Isotope matching": result.isotope_matching,
             }
             for key, value in result.settings.items():
@@ -52,12 +53,15 @@ def export_oligohunter(result: OligoHunterResult, path: str | Path, *, columns: 
         table.to_csv(dest, index=False)
         legend = dest.with_name(dest.stem + "_interpretation.txt")
         lines = ["OligoHunter interpretation legend", "", OLIGOHUNTER_INTERPRETATION_NOTES, ""]
+        lines += [f"Monomer: {result.monomer_name}",
+                  f"Bond-forming loss: {result.bond_loss_formula} ({result.bond_loss_mass:.8f} Da)",
+                  "For NH3 series: the final peptide has one C-terminal CONH2; n is the number of amino-acid amide monomers.", ""]
         if result.settings.get('terminal_n') or result.settings.get('terminal_c') or result.settings.get('terminal_config'):
             lines += ["", "Terminal chemistry used in this search:"]
             for name in ('terminal_n','terminal_c','terminal_config','terminal_length_definition','repeat_count_definition'):
                 if result.settings.get(name):
                     lines += [f'{name}: {result.settings[name]}']
-            lines += ["n = repeated monomer count; terminal building blocks add their own residue and one water loss each.", ""]
+            lines += ["n counts repeated monomers; N-terminal acid blocks lose H2O, C-terminal blocks on amide-exchange chains lose NH3, and normal acid chains lose H2O.", ""]
         for label, desc in OLIGOHUNTER_STATUS_GUIDE.items():
             lines.extend([label, desc, ""])
         lines.extend([

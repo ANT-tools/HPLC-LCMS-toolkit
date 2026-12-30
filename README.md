@@ -1,3 +1,7 @@
+## New in v6.3.0 — Amino-acid amide oligomers
+
+OligoHunter can now search oligomers of **α-amino-acid primary carboxamides** formed with loss of **NH₃ per peptide-forming bond**, in separate single-amide and mixed-amide target modes. Products retain a C-terminal amide, e.g. Gly₂–NH₂. Terminal pGlu/acetyl/ester options retain chemically distinguished mass losses. See [V630_AMIDE_EXCHANGE_GUIDE.md](V630_AMIDE_EXCHANGE_GUIDE.md) before interpreting any matches. The 6.2.0 ordinary H₂O-loss search remains available.
+
 # v6.2.0 — Terminal initiators and end-specific oligomer mass search
 
 **New:** OligoHunter supports N-terminal pyroglutamic acid, N-acetylated amino-acid starter residues, methyl ester amino-acid end residues, direct acetyl and methyl ester caps, and custom formula/mass terminal groups. Search both modified and unmodified oligomers if desired. Full formula/isotope predictions and `.hplcms` session state preserve terminal choices. Read [`V620_TERMINAL_INITIATORS_GUIDE.md`](V620_TERMINAL_INITIATORS_GUIDE.md).
