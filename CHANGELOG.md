@@ -1,3 +1,12 @@
+## v6.3.0 — Amino-acid amides and NH₃ exchange
+
+- OligoHunter now has independent **Amino-acid amides (−NH₃)** and **Mixed AA amides (−NH₃)** target-definition modes; all six old mode indices are preserved.
+- Calculate α-amino-acid amide molecular formulas from all canonical/custom library acids (`−O+N+H`); each peptide-forming amide substitution loses **NH₃** (17.026549 Da) instead of H₂O. Resulting chains retain one C-terminal **–CONH₂**.
+- New amide-aware terminal initiator logic: acid-based N starters lose H₂O, C-terminal free-amine blocks attached to an amide chain lose NH₃, built-in methyl-ester capping converts CONH₂ to COOMe rather than adding CH₂ to an amide.
+- Readable target labels (e.g., Gly₃–NH₂, pGlu–Ala₂–NH₂); results and report legends state which loss mechanism was used; old unmodified searches and target calculations remain unchanged.
+- Persist amide-mode selection and mixed-amide selections in `.hplcms` sessions; include smoke tests, formula/mass regression tests and new guide.
+- These are **theoretical backbone mass compositions**, not evidence that amide exchange or a specific coupling mechanism occurred experimentally.
+
 ## v6.2.0 — Terminal chemistry for OligoHunter
 
 - Model one optional N-terminal group and one optional C-terminal group for a repeat-unit series or mixed-amino-acid composition.

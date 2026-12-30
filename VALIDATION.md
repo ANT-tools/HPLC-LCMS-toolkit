@@ -1,3 +1,10 @@
+## v6.3.0 amide exchange validation (2026-12-30)
+
+- Full automated regression: **205 passed, 6 skipped** in a Linux/headless Python environment; skipped tests require unavailable PySide6 and Qt window rendering.
+- Verified all 20 canonical alpha-amide formula/mass conversions; n=1,2,3,20; both polarities via existing ion_mz; pGlu, N-acetyl and methyl-ester terminator formulas, plus mixed amide compositions and session UI source checks.
+- Python source compileall and Python wheel packaging completed.
+- Live Windows GUI, particular Agilent .D scans, and actual source spectra have **not** been validated with this update. Do not merge the draft PR until a Windows smoke test passes.
+
 ## v6.1.7 — performance/lifecycle audit
 
 - Full Linux/headless test suite: **180 passed, 5 skipped** (PySide6 GUI integration unavailable here).

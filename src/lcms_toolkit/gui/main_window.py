@@ -32,7 +32,10 @@ from lcms_toolkit.analysis.oligohunter import (
 )
 from lcms_toolkit.analysis.export import export_oligohunter
 from lcms_toolkit.chemistry.formula import molecule_from_formula, molecule_from_mass, MoleculeDefinition
-from lcms_toolkit.chemistry.termini import (terminal_catalogue, custom_group, terminal_product, terminal_series_label)
+from lcms_toolkit.chemistry.termini import (terminal_catalogue, custom_group, terminal_product, terminal_series_label,
+     amide_terminal_product, amide_terminal_series_label)
+from lcms_toolkit.chemistry.amides import (amide_molecule, mixed_amide_composition_molecules,
+    AMMONIA_MASS)
 from lcms_toolkit.chemistry.amino_acids import (
     AminoAcid,
     amino_acid_library,
@@ -300,7 +303,7 @@ class ChemDrawSelectionDialog(QtWidgets.QDialog):
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("HPLC / LC-MS Toolkit v6.2.0")
+        self.setWindowTitle("HPLC / LC-MS Toolkit v6.3.0")
         self.resize(1500, 900)
 
         self.sequence = None
@@ -553,7 +556,8 @@ class MainWindow(QtWidgets.QMainWindow):
         mode_form = QtWidgets.QFormLayout()
         self.input_mode_combo = ScrollSafeComboBox()
         self.input_mode_combo.addItems([
-            "Manual mass", "Molecular formula", "Amino acid library", "Amino-acid sequence", "ChemDraw structure", "Mixed AA compositions"
+            "Manual mass", "Molecular formula", "Amino acid library", "Amino-acid sequence", "ChemDraw structure", "Mixed AA compositions",
+            "Amino-acid amides (−NH₃)", "Mixed AA amides (−NH₃)"
         ])
         mode_form.addRow("Target definition", self.input_mode_combo); oligo_layout.addLayout(mode_form)
 
@@ -595,6 +599,28 @@ class MainWindow(QtWidgets.QMainWindow):
         self.mix_list = QtWidgets.QListWidget(); self.mix_list.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.NoSelection); self.mix_list.setMaximumHeight(155); v.addWidget(self.mix_list)
         self.input_stack.addWidget(mix_w)
 
+        # Dedicated C-terminal primary carboxamide monomer mode; preserve
+        # the old six mode indices for backward-compatible saved sessions.
+        amide_w = QtWidgets.QWidget(); af = QtWidgets.QFormLayout(amide_w)
+        af.setContentsMargins(0,0,0,0)
+        self.aa_amide_combo = ScrollSafeComboBox()
+        af.addRow("Alpha-amino acid amide",self.aa_amide_combo)
+        amide_note = QtWidgets.QLabel("The free α-COOH becomes α-CONH₂. "
+            "Every new peptide bond removes NH₃, leaving one C-terminal amide (–CONH₂). "
+            "Assumes backbone coupling; side-chain reactions are not enumerated.")
+        amide_note.setWordWrap(True); af.addRow(amide_note)
+        self.input_stack.addWidget(amide_w)
+
+        amix_w=QtWidgets.QWidget(); amv=QtWidgets.QVBoxLayout(amix_w)
+        amv.setContentsMargins(0,0,0,0)
+        msg=QtWidgets.QLabel("Choose amidated α-amino acid monomers. Each backbone "
+            "coupling removes NH₃; permutations with identical MS1 formula are collapsed.")
+        msg.setWordWrap(True); amv.addWidget(msg)
+        self.mix_amide_list=QtWidgets.QListWidget()
+        self.mix_amide_list.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.NoSelection)
+        self.mix_amide_list.setMaximumHeight(155); amv.addWidget(self.mix_amide_list)
+        self.input_stack.addWidget(amix_w)
+
         self.molecule_summary = QtWidgets.QLabel()
         self.molecule_summary.setWordWrap(True)
         self.molecule_summary.setTextFormat(QtCore.Qt.TextFormat.RichText)
@@ -615,8 +641,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.terminal_groups_btn = QtWidgets.QPushButton("Initiators / terminal caps…")
         self.terminal_groups_btn.setToolTip(
             "Specify an N-terminal initiator and/or C-terminal cap. A full "
-            "starter block forms an additional amide bond (−H₂O); an end cap "
-            "changes the existing chain-end formula without adding a residue.")
+            "N-terminal acid blocks on amino-acid amide chains lose H₂O; "
+            "internal/C-terminal amide-exchange bonds lose NH₃. End caps "
+            "modify an existing chain terminus without adding a residue.")
         termini_row.addWidget(self.terminal_groups_btn)
         termini_row.addStretch(1)
         oligo_layout.addLayout(termini_row)
@@ -859,7 +886,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.full_run_check.toggled.connect(self._toggle_scan_range); self.time_start_spin.valueChanged.connect(self._refresh_spectrum); self.time_end_spin.valueChanged.connect(self._refresh_spectrum)
         self.auto_peak_labels_check.toggled.connect(self._redraw_auto_peak_labels); self.auto_peak_count_spin.valueChanged.connect(self._redraw_auto_peak_labels); self.auto_peak_threshold_spin.valueChanged.connect(self._redraw_auto_peak_labels)
         self.input_mode_combo.currentIndexChanged.connect(self._update_input_mode); self.mass_spin.valueChanged.connect(self._update_manual_mass); self.manual_name.textChanged.connect(self._update_manual_mass)
-        self.formula_apply_btn.clicked.connect(self._apply_formula); self.aa_combo.currentIndexChanged.connect(self._select_amino_acid); self.add_custom_aa_btn.clicked.connect(self._add_custom_amino_acid)
+        self.formula_apply_btn.clicked.connect(self._apply_formula); self.aa_combo.currentIndexChanged.connect(self._select_amino_acid); self.aa_amide_combo.currentIndexChanged.connect(self._select_amino_acid_amide); self.add_custom_aa_btn.clicked.connect(self._add_custom_amino_acid)
         self.seq_add_btn.clicked.connect(self._append_sequence_aa); self.seq_clear_btn.clicked.connect(lambda: self.sequence_edit.clear()); self.sequence_calc_btn.clicked.connect(self._apply_sequence); self.sequence_edit.returnPressed.connect(self._apply_sequence)
         self.chemdraw_btn.clicked.connect(self._load_chemdraw)
         self.run_oligo_btn.clicked.connect(self._run_oligohunter); self.oligo_help_btn.clicked.connect(lambda: self.tabs.setCurrentWidget(self.oligo_help_text)); self.export_results_btn.clicked.connect(self._export_results)
@@ -933,25 +960,32 @@ class MainWindow(QtWidgets.QMainWindow):
         <ul><li><b>Pattern supported:</b> at least two informative isotope peaks matched and score ≥70/100.</li><li><b>Partial support:</b> at least one informative isotope peak matched but the full criterion was not met.</li><li><b>No supporting isotopes:</b> isotope evidence is weak/absent; this is not a rejection.</li></ul>
         <h3>Target inputs</h3>
         <ul><li><b>Manual mass:</b> mass-only search; formula isotope matching is unavailable.</li><li><b>Molecular formula:</b> calculates monoisotopic exact mass and average molar mass.</li><li><b>Amino acid library:</b> the 20 canonical proteinogenic amino acids plus saved custom entries.</li><li><b>Amino-acid sequence:</b> e.g. Gly-Ala-Gly; internal peptide-bond formation automatically subtracts water.</li><li><b>ChemDraw:</b> .cdxml/.cdx structures are parsed with RDKit; review counterions/disconnected fragments before searching.</li><li><b>Mixed AA compositions:</b> generates unique compositions. Sequence permutations with the same MS1 formula/mass are collapsed and the number of possible ordered sequences is reported.</li></ul>
-        <h3>Terminal initiators and end caps</h3><p>The N/C-terminal choices support distinct full-molecule end-residue blocks and additive end caps. An additional terminal block contributes one molecule and removes one extra H₂O when coupled. An acetyl group (+C₂H₂O) or methyl-ester end modification (+CH₂) changes an existing end without adding another condensation. The repeat length n always counts unmodified monomer units, so pGlu–Ala₂ has three total residues. Formula-based target isotope patterns include the terminal groups; mass-only custom choices cannot support isotope matching.</p>
+        <h3>Amino-acid amides (NH₃ exchange)</h3><p>Choose <b>Amino-acid amides (−NH₃)</b> to convert the selected amino acid's α-carboxylic acid to α-CONH₂. Every peptide bond consumes two monomers with loss of one NH₃, resulting in a C-terminally amidated chain. Gly₂–NH₂ and Gly₃–NH₂ are distinct from Gly₂/Gly₃ free acids. Mixed AA amide compositions support combinations of amidated α-amino acid monomers. Side-chain coupling and amidation/hydrolysis alternatives require separate identification.</p>
+        <h3>Terminal initiators and end caps</h3><p>N-terminal acid initiator blocks such as pGlu form an additional H₂O-loss bond to an amino acid amide chain; a C-terminal free-amine building block attaches by NH₃ loss. Direct methyl-ester caps on an amide chain convert CONH₂ into COOMe (not merely +CH₂). Unmodified amino-acid series continue using H₂O loss. Formula-based targets support isotope predictions; mass-only custom modifiers do not.</p>
         <h3>CSV spectra</h3><p>Pre-aggregated CSV/text exports can be searched, but scan persistence is unavailable. The supplied Agilent-style UTF-16/tab-delimited headerless spectra are detected automatically.</p>
         <h3>Mouse wheel</h3><p>The mouse wheel changes only the <b>displayed intensity scale</b>. It does not change m/z limits or numerical intensities. Use box Zoom for an m/z region, Pan to move it, Auto Y to fit visible peaks, and Reset view for the full spectrum.</p>
         </body></html>"""
 
     def _refresh_amino_acid_widgets(self):
         library = amino_acid_library()
-        for combo in (self.aa_combo, self.seq_aa_combo):
+        for combo in (self.aa_combo, self.seq_aa_combo, self.aa_amide_combo):
             combo.blockSignals(True); combo.clear()
             for aa in library:
                 combo.addItem(f"{aa.name} ({aa.three}, {aa.one or '—'})", aa)
             combo.blockSignals(False)
-        self.mix_list.clear()
-        for aa in library:
-            item = QtWidgets.QListWidgetItem(f"{aa.name} ({aa.three})"); item.setData(QtCore.Qt.ItemDataRole.UserRole, aa.three); item.setFlags(item.flags() | QtCore.Qt.ItemFlag.ItemIsUserCheckable); item.setCheckState(QtCore.Qt.CheckState.Unchecked); self.mix_list.addItem(item)
+        for widget in (self.mix_list,self.mix_amide_list):
+            widget.clear()
+            for aa in library:
+                item = QtWidgets.QListWidgetItem(f"{aa.name} ({aa.three})")
+                item.setData(QtCore.Qt.ItemDataRole.UserRole,aa.three)
+                item.setFlags(item.flags() | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(QtCore.Qt.CheckState.Unchecked)
+                widget.addItem(item)
 
     def _update_input_mode(self):
         idx = self.input_mode_combo.currentIndex(); self.input_stack.setCurrentIndex(max(0,idx))
-        mixed = idx == 5
+        if hasattr(self,'terminal_summary_label'):self._update_terminal_summary()
+        mixed = idx in (5, 7)
         self.nmin_spin.setToolTip("Composition length" if mixed else "Oligomer repeat number. Set n=1 to search the defined molecule/sequence itself.")
         self.nmax_spin.setToolTip(self.nmin_spin.toolTip())
         if idx == 0: self._update_manual_mass()
@@ -959,6 +993,10 @@ class MainWindow(QtWidgets.QMainWindow):
         elif idx == 2: self._select_amino_acid()
         elif idx == 3: self.molecule_summary.setText("Build or type a sequence, then click Calculate sequence. Set n=1 to hunt the sequence itself.")
         elif idx == 4: self._show_molecule_summary(self.chemdraw_molecule)
+        elif idx == 6: self._select_amino_acid_amide()
+        elif idx == 7: self.molecule_summary.setText(
+            "Select amino-acid amides. For every amide-exchange bond OligoHunter removes NH₃. "
+            "The product has one final C-terminal –CONH₂ group.")
         else: self.molecule_summary.setText("Select two or more amino acids. OligoHunter will generate unique compositions across the length range below.")
 
     def _show_molecule_summary(self, mol):
@@ -984,6 +1022,12 @@ class MainWindow(QtWidgets.QMainWindow):
         if aa is None: return
         try: self._show_molecule_summary(molecule_from_formula(aa.formula, name=aa.name, source=f"amino acid library ({aa.three})"))
         except Exception as exc: self._show_error(exc)
+
+    def _select_amino_acid_amide(self):
+        aa=self.aa_amide_combo.currentData()
+        if aa is None:return
+        try:self._show_molecule_summary(amide_molecule(aa))
+        except Exception as exc:self._show_error(exc)
 
     def _add_custom_amino_acid(self):
         dlg = QtWidgets.QDialog(self); dlg.setWindowTitle("Add custom amino acid"); form = QtWidgets.QFormLayout(dlg)
@@ -1614,7 +1658,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _session_update_title(self):
         suffix=f" — {self._session_path.name}" if self._session_path else " — unsaved session"
-        self.setWindowTitle("HPLC / LC-MS Toolkit v6.2.0"+suffix+(" *" if self._session_dirty else ""))
+        self.setWindowTitle("HPLC / LC-MS Toolkit v6.3.0"+suffix+(" *" if self._session_dirty else ""))
 
     def _session_ui_state(self):
         ranges = None
@@ -1651,6 +1695,10 @@ class MainWindow(QtWidgets.QMainWindow):
              lower_panel_visible=self.lower_panel_btn.isChecked(),
              ms_marker_default=self.ms_marker_style_combo.currentData(),
              input_mode=self.input_mode_combo.currentText(),
+             amide_aa_selection=self.aa_amide_combo.currentText(),
+             mixed_amide_codes=[self.mix_amide_list.item(i).data(QtCore.Qt.ItemDataRole.UserRole)
+                 for i in range(self.mix_amide_list.count())
+                 if self.mix_amide_list.item(i).checkState()==QtCore.Qt.CheckState.Checked],
              terminal_config=self._terminal_config,
              oligo_sequence=self.sequence_edit.text(),
              manual_name=self.manual_name.text(),manual_mass=self.mass_spin.value(),
@@ -1947,6 +1995,12 @@ class MainWindow(QtWidgets.QMainWindow):
             self.sequence_edit.setText(st.get("oligo_sequence",""))
             self.formula_edit.setText(st.get("formula_text",""))
             if st.get("aa_selection"):self.aa_combo.setCurrentText(st["aa_selection"])
+            if st.get("amide_aa_selection"):
+                self.aa_amide_combo.setCurrentText(st["amide_aa_selection"])
+            amide_checked=set(st.get("mixed_amide_codes",[]))
+            for i in range(self.mix_amide_list.count()):
+                item=self.mix_amide_list.item(i)
+                item.setCheckState(QtCore.Qt.CheckState.Checked if item.data(QtCore.Qt.ItemDataRole.UserRole) in amide_checked else QtCore.Qt.CheckState.Unchecked)
             self.nmin_spin.setValue(int(st.get("oligo_n_min",2)))
             self.nmax_spin.setValue(int(st.get("oligo_n_max",12)))
             self.charge_spin.setValue(int(st.get("oligo_charge",1)))
@@ -2836,12 +2890,17 @@ class MainWindow(QtWidgets.QMainWindow):
         if idx==4:
             if self.chemdraw_molecule is None:raise ValueError("Load a ChemDraw structure first")
             return self.chemdraw_molecule
+        if idx==6:
+            aa=self.aa_amide_combo.currentData()
+            if aa is None:raise ValueError("Choose an alpha-amino acid amide")
+            return amide_molecule(aa)
         raise ValueError("Mixed-composition mode uses a generated target list")
 
     def _selected_mix_codes(self):
         codes=[]
-        for i in range(self.mix_list.count()):
-            item=self.mix_list.item(i)
+        widget=self.mix_amide_list if self.input_mode_combo.currentIndex()==7 else self.mix_list
+        for i in range(widget.count()):
+            item=widget.item(i)
             if item.checkState()==QtCore.Qt.CheckState.Checked:codes.append(item.data(QtCore.Qt.ItemDataRole.UserRole))
         return codes
 
@@ -2874,7 +2933,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if cg:desc.append(f'C: {cg.label} ({"added unit" if cg.kind=="block" else "end cap"})')
             if self._terminal_config.get('include_unmodified') and (ng or cg):
                 desc.append('also search unmodified oligomers')
-            self.terminal_summary_label.setText(' | '.join(desc) if desc else 'Standard free ends; no initiator')
+            self.terminal_summary_label.setText(' | '.join(desc) if desc else ('C-terminal amide; −NH₃/bond; no initiator' if self.input_mode_combo.currentIndex() in (6,7) else 'Standard free ends; no initiator'))
         except (ValueError,KeyError) as exc:
             self.terminal_summary_label.setText(f'Terminal configuration invalid: {exc}')
 
@@ -2884,20 +2943,25 @@ class MainWindow(QtWidgets.QMainWindow):
         dialog.setWindowTitle('OligoHunter — terminal initiators and end caps')
         dialog.resize(550,460)
         main=QtWidgets.QVBoxLayout(dialog)
+        amide_mode=self.input_mode_combo.currentIndex() in (6,7)
         explanation=QtWidgets.QLabel(
-            'A terminal building block contributes one complete additional molecule '
-            'and forms an extra peptide bond (−H₂O). An end cap modifies the existing '
-            'terminal group and does not add a repeat unit or remove another H₂O. '
-            'Only one N-terminal and one C-terminal group can be selected.')
+            ('For an amino-acid amide chain: an N-terminal acid initiator block forms a −H₂O bond, '
+             'and a C-terminal free-amine block forms a −NH₃ bond. Existing caps are composition '
+             'changes, not additional residues. The built-in methyl ester cap converts CONH₂ to COOMe. '
+             if amide_mode else
+             'A terminal building block adds one extra complete molecule and peptide bond (−H₂O). '
+             'An end cap modifies the existing terminus without another condensation. ')
+             + 'Choose at most one N-terminal and one C-terminal modifier.')
         explanation.setWordWrap(True);main.addWidget(explanation)
         groups={}
         for position,heading in [('N','N terminus / initiating block'),('C','C terminus / terminating block')]:
             area=QtWidgets.QGroupBox(heading);form=QtWidgets.QFormLayout(area)
             combo=ScrollSafeComboBox();combo.addItem('None (unmodified)', 'none')
             for key,group in terminal_catalogue(position).items():
-                human='Extra terminal residue; −H₂O' if group.kind=='block' else 'End cap; formula delta'
+                human=(f'Extra terminal residue; −{"H₂O" if position=="N" or not amide_mode else "NH₃"}'
+                       if group.kind=='block' else 'End cap; formula delta')
                 combo.addItem(f'{group.name} — {human}',key)
-            combo.addItem('Custom full terminal building block (−H₂O)', 'custom_block')
+            combo.addItem(f'Custom full terminal building block (−{"H₂O" if position=="N" or not amide_mode else "NH₃"})', 'custom_block')
             combo.addItem('Custom additive end cap (no H₂O loss)', 'custom_cap')
             prior=dict(self._terminal_config.get(position) or {})
             ix=combo.findData(prior.get('key','none'))
@@ -2921,12 +2985,15 @@ class MainWindow(QtWidgets.QMainWindow):
             combo.currentIndexChanged.connect(toggle);toggle()
             main.addWidget(area)
             groups[position]=(combo,custom_name,custom_label,custom_formula,custom_mass)
-        also=QtWidgets.QCheckBox('Also search the unmodified oligomer series')
+        also=QtWidgets.QCheckBox('Also search without end modifiers (same monomer chemistry)' if amide_mode else 'Also search the unmodified oligomer series')
         also.setChecked(bool(self._terminal_config.get('include_unmodified',False)))
         main.addWidget(also)
-        note=QtWidgets.QLabel('Example: pGlu–Ala₂ contains two added alanine units PLUS one pGlu end residue; '
-            'Ac–Ala₂ is an acetylated di-alanine with no extra residue. '
-            'Confirm the proposed end-group chemistry and reactive functionality independently.')
+        note=QtWidgets.QLabel(
+            ('Example: pGlu–Ala₂–NH₂ retains the C-terminal amide and adds a pGlu residue. '
+             'Amide exchange and acid initiation lose different neutral molecules. ' if amide_mode else
+             'Example: pGlu–Ala₂ contains two alanine units PLUS one pGlu end residue. '
+             'Ac–Ala₂ is an acetylated di-alanine. ')
+            + 'Confirm the proposed functional groups and coupling chemistry independently.')
         note.setWordWrap(True);main.addWidget(note)
         buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok|QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         main.addWidget(buttons)
@@ -2955,8 +3022,11 @@ class MainWindow(QtWidgets.QMainWindow):
             nterm=self._selected_terminal_group('N')
             cterm=self._selected_terminal_group('C')
             include_bare=bool(self._terminal_config.get('include_unmodified',False))
-            if self.input_mode_combo.currentIndex()==5:
-                comps=mixed_composition_molecules(self._selected_mix_codes(),self.nmin_spin.value(),self.nmax_spin.value())
+            amide_mode=self.input_mode_combo.currentIndex() in (6,7)
+            bond_loss="NH3" if amide_mode else "H2O"
+            if self.input_mode_combo.currentIndex() in (5,7):
+                comps=(mixed_amide_composition_molecules if amide_mode else mixed_composition_molecules)(
+                    self._selected_mix_codes(),self.nmin_spin.value(),self.nmax_spin.value())
                 if len(comps)>5000:raise ValueError(f"This selection generates {len(comps)} compositions. Reduce the amino-acid set or maximum length (limit 5000).")
                 targets=[]
                 for length,label,mol,seq_count in comps:
@@ -2965,16 +3035,22 @@ class MainWindow(QtWidgets.QMainWindow):
                                       total_residues=length)
                     modified=nterm is not None or cterm is not None
                     if modified:
-                        targets.append(add_terminals_to_target(base,n_terminal=nterm,c_terminal=cterm))
+                        targets.append(add_terminals_to_target(base,n_terminal=nterm,c_terminal=cterm,bond_loss_formula=bond_loss))
                     if not modified or include_bare:
                         targets.append(base)
                 if len(targets)>5000:
                     raise ValueError(f'This search generates {len(targets)} targets; reduce the AA set or chain range (limit 5000).')
-                result=search_targets(self.spectrum,self.channel,targets,polarity=self.channel.polarity,charge=self.charge_spin.value(),tolerance=self.tolerance_spin.value(),tolerance_unit=self.tolerance_unit_combo.currentText(),isotope_matching=self.isotope_check.isChecked(),isotope_max_index=self.isotope_max_spin.value(),search_mode="mixed amino-acid terminal compositions" if nterm or cterm else "mixed amino-acid compositions",monomer_name="Mixed AA composition",n_min=self.nmin_spin.value(),n_max=self.nmax_spin.value())
+                result=search_targets(self.spectrum,self.channel,targets,polarity=self.channel.polarity,charge=self.charge_spin.value(),tolerance=self.tolerance_spin.value(),tolerance_unit=self.tolerance_unit_combo.currentText(),isotope_matching=self.isotope_check.isChecked(),isotope_max_index=self.isotope_max_spin.value(),search_mode=("mixed amino-acid amide terminal compositions" if (nterm or cterm) else "mixed amino-acid amide compositions") if amide_mode else ("mixed amino-acid terminal compositions" if nterm or cterm else "mixed amino-acid compositions"),monomer_name="Mixed amino-acid amides" if amide_mode else "Mixed AA composition",n_min=self.nmin_spin.value(),n_max=self.nmax_spin.value(),bond_loss_formula=bond_loss)
+                if amide_mode:
+                    result.bond_loss_formula="NH3"
+                    result.bond_loss_mass=AMMONIA_MASS
+                    result.settings.update({"monomer_chemistry":"alpha-amino acid carboxamides (CONH2)",
+                        "condensation_loss_formula":"NH3",
+                        "condensation_loss_exact_mass":f"{AMMONIA_MASS:.9f}"})
             else:
                 mol=self._resolve_regular_molecule(); self._show_molecule_summary(mol)
                 result=run_oligohunter(self.spectrum,self.channel,monomer_mass=mol.exact_mass,monomer_formula=mol.formula,monomer_name=mol.name,n_min=self.nmin_spin.value(),n_max=self.nmax_spin.value(),polarity=self.channel.polarity,charge=self.charge_spin.value(),tolerance=self.tolerance_spin.value(),tolerance_unit=self.tolerance_unit_combo.currentText(),isotope_matching=self.isotope_check.isChecked(),isotope_max_index=self.isotope_max_spin.value(),n_terminal=nterm,c_terminal=cterm,
-                                       include_unmodified=include_bare)
+                                       include_unmodified=include_bare,bond_loss_formula=bond_loss)
                 result.settings["molecule_source"]=mol.source
             if nterm or cterm:
                 import json
