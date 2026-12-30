@@ -11,6 +11,7 @@ from lcms_toolkit.core.models import MSChannel
 from lcms_toolkit.processing.aggregate import AggregatedSpectrum
 from lcms_toolkit.chemistry.formula import MoleculeDefinition, formula_masses, oligomer_formula
 from lcms_toolkit.chemistry.isotopes import theoretical_isotope_envelope
+from lcms_toolkit.chemistry.termini import TerminalGroup, terminal_product, terminal_series_label
 
 WATER_MASS = 18.010565
 PROTON_MASS = 1.007276466621
@@ -56,6 +57,9 @@ class SearchTarget:
     n: int | None = None
     composition: str | None = None
     possible_sequences: int | None = None
+    n_terminal: str | None = None
+    c_terminal: str | None = None
+    total_residues: int | None = None
 
 
 @dataclass(frozen=True)
@@ -81,6 +85,9 @@ class OligomerHit:
     possible_sequences: int | None
     status: str
     evidence_basis: str
+    n_terminal: str | None = None
+    c_terminal: str | None = None
+    total_residues: int | None = None
 
 
 @dataclass
@@ -355,6 +362,9 @@ def search_targets(
                 isotope_peaks_matched=iso_matched,
                 isotope_note=iso_note,
                 possible_sequences=target.possible_sequences,
+                n_terminal=target.n_terminal,
+                c_terminal=target.c_terminal,
+                total_residues=target.total_residues,
             )
         )
 
@@ -388,6 +398,33 @@ def search_targets(
     )
 
 
+def add_terminals_to_target(target: SearchTarget, *,
+                            n_terminal: TerminalGroup | None = None,
+                            c_terminal: TerminalGroup | None = None,
+                            water_mass: float = WATER_MASS) -> SearchTarget:
+    """Attach a terminal group to an already-condensed composition/sequence.
+
+    `target.n` remains the existing number of repeat residues, so the
+    arbitrary mixed-composition length is not reset to 1.
+    """
+    if n_terminal is None and c_terminal is None:
+        return target
+    neutral,formula,residues=terminal_product(
+        target.neutral_mass,1,base_formula=target.formula,
+        n_term=n_terminal,c_term=c_terminal,water_mass=water_mass)
+    name=(n_terminal.label+'–' if n_terminal else '')+target.label
+    if c_terminal:
+        name+='–'+c_terminal.label
+    return SearchTarget(
+        label=name,neutral_mass=neutral,formula=formula,
+        n=target.n,composition=target.composition,
+        possible_sequences=target.possible_sequences,
+        n_terminal=n_terminal.label if n_terminal else None,
+        c_terminal=c_terminal.label if c_terminal else None,
+        total_residues=((target.total_residues if target.total_residues is not None else target.n)
+                        +residues-1 if target.total_residues is not None or target.n is not None else None))
+
+
 def run_oligohunter(
     spectrum: AggregatedSpectrum,
     channel: MSChannel,
@@ -405,6 +442,9 @@ def run_oligohunter(
     isotope_matching: bool = False,
     isotope_max_index: int = 4,
     persistence_threshold_fraction: float = 0.0,  # retained for API compatibility
+    n_terminal: TerminalGroup | None = None,
+    c_terminal: TerminalGroup | None = None,
+    include_unmodified: bool = False,
 ) -> OligoHunterResult:
     if not math.isfinite(monomer_mass) or monomer_mass <= 0:
         raise ValueError("monomer mass must be positive and finite")
@@ -412,13 +452,32 @@ def run_oligohunter(
         raise ValueError("invalid oligomer range")
 
     targets = []
+    modified = n_terminal is not None or c_terminal is not None
+    if modified:
+        label_base = monomer_name
+        # Readable conventional amino-acid symbols when available; arbitrary
+        # formulas, sequences and manually named units retain their names.
+        from lcms_toolkit.chemistry.amino_acids import amino_acid_library
+        for aa in amino_acid_library():
+            if monomer_name.casefold() in {aa.name.casefold(),aa.three.casefold()}:
+                label_base=aa.three
+                break
     for n in range(n_min, n_max + 1):
-        formula = oligomer_formula(monomer_formula, n) if monomer_formula else None
-        if formula:
-            neutral = formula_masses(formula)[0]
-        else:
-            neutral = neutral_oligomer_mass(monomer_mass, n, water_mass)
-        targets.append(SearchTarget(label=f"{monomer_name} × {n}", neutral_mass=neutral, formula=formula, n=n))
+        if modified:
+            neutral,formula,residues = terminal_product(
+                monomer_mass,n,base_formula=monomer_formula,
+                n_term=n_terminal,c_term=c_terminal,water_mass=water_mass)
+            targets.append(SearchTarget(
+                label=terminal_series_label(label_base,n,n_term=n_terminal,c_term=c_terminal),
+                neutral_mass=neutral,formula=formula,n=n,
+                n_terminal=n_terminal.label if n_terminal else None,
+                c_terminal=c_terminal.label if c_terminal else None,
+                total_residues=residues))
+        if not modified or include_unmodified:
+            formula = oligomer_formula(monomer_formula, n) if monomer_formula else None
+            neutral = formula_masses(formula)[0] if formula else neutral_oligomer_mass(monomer_mass,n,water_mass)
+            targets.append(SearchTarget(label=f"{monomer_name} × {n}", neutral_mass=neutral, formula=formula,
+                                        n=n,total_residues=n))
 
     result = search_targets(
         spectrum,
@@ -430,7 +489,7 @@ def run_oligohunter(
         tolerance_unit=tolerance_unit,
         isotope_matching=isotope_matching,
         isotope_max_index=isotope_max_index,
-        search_mode="oligomer series",
+        search_mode="terminal-modified oligomer series" if modified else "oligomer series",
         monomer_name=monomer_name,
         monomer_mass=monomer_mass,
         monomer_formula=monomer_formula,
@@ -438,4 +497,13 @@ def run_oligohunter(
         n_max=n_max,
     )
     result.water_mass = water_mass
+    if modified:
+        from dataclasses import asdict
+        import json
+        result.settings.update({
+            'terminal_n': json.dumps(asdict(n_terminal)) if n_terminal else '',
+            'terminal_c': json.dumps(asdict(c_terminal)) if c_terminal else '',
+            'terminal_include_unmodified':str(bool(include_unmodified)),
+            'repeat_count_definition':'n is the count of base repeat units; attached terminal blocks add residues',
+        })
     return result

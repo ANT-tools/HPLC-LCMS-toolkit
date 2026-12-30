@@ -11,6 +11,10 @@ from dataclasses import dataclass, fields
 from datetime import datetime, timezone
 from io import BytesIO, StringIO
 import json
+import hashlib
+import zlib
+import weakref
+import threading
 import os
 from pathlib import Path
 import tempfile
@@ -28,7 +32,8 @@ from lcms_toolkit.plotting.settings import PlotSettings
 from lcms_toolkit.chemistry.formula import MoleculeDefinition
 from lcms_toolkit.analysis.oligohunter import OligoHunterResult, OligomerHit
 
-VERSION = 1
+VERSION = 1  # Embedded format, retained for backward compatibility
+INCREMENTAL_VERSION = 2
 EXTENSION = ".hplcms"
 ARRAY_FIELDS = {"x", "y", "x_error_low", "x_error_high", "y_error_low", "y_error_high"}
 
@@ -75,6 +80,115 @@ class _ArchiveReader:
         if not isinstance(name,str) or not name.startswith("arrays/") or not name.endswith(".npy") or ".." in Path(name).parts:
             raise ValueError("Invalid numeric array reference")
         return np.load(BytesIO(self.z.read(name)),allow_pickle=False)
+
+
+
+# MSChannel and MassScan are frozen models with read-only signal arrays. Cache
+# their *immutable content-addressed asset references*, not packed NumPy data.
+# This avoids concatenating every scan on each small metadata-only autosave.
+_CHANNEL_CACHE_LOCK = threading.Lock()
+_CHANNEL_ASSET_CACHE = {}  # id(channel): (weakref, asset folder, mz ref, intensity ref)
+
+
+def _channel_asset_refs(channel, root):
+    with _CHANNEL_CACHE_LOCK:
+        saved = _CHANNEL_ASSET_CACHE.get(id(channel))
+        if saved and saved[0]() is channel and saved[1] == str(root):
+            return saved[2], saved[3]
+    return None
+
+
+def _remember_channel_assets(channel, root, mz_ref, intensity_ref):
+    key = id(channel)
+    def clear(ref):
+        with _CHANNEL_CACHE_LOCK:
+            value = _CHANNEL_ASSET_CACHE.get(key)
+            if value is not None and value[0] is ref:
+                _CHANNEL_ASSET_CACHE.pop(key, None)
+    with _CHANNEL_CACHE_LOCK:
+        _CHANNEL_ASSET_CACHE[key] = (weakref.ref(channel, clear), str(root), mz_ref, intensity_ref)
+
+
+
+class _IncrementalAssetWriter:
+    """Content-addressed, lossless assets shared by normal saves and autosaves.
+
+    A v2 .hplcms is a small JSON manifest. Data arrays and CSV tables are
+    written once as immutable compressed assets alongside the session. Each
+    subsequent save only hashes data and updates the manifest; no existing
+    assets are recompressed. Hashing/copying must run outside the Qt GUI thread.
+    """
+    def __init__(self, asset_root: Path):
+        self.root = Path(asset_root)
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def _store(self, data: bytes, ext: str) -> str:
+        digest = hashlib.sha256(data).hexdigest()
+        name = f"{digest}{ext}.z"
+        final = self.root / name
+        if not final.exists():
+            fd, tmp = tempfile.mkstemp(prefix=".asset-", suffix=".tmp", dir=self.root)
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(zlib.compress(data, level=1))
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(tmp, final)
+            finally:
+                if Path(tmp).exists(): Path(tmp).unlink()
+        return f"asset:{name}"
+
+    def array(self, value):
+        if value is None:return None
+        array=np.asarray(value)
+        if array.dtype.kind not in "buif":
+            raise TypeError("Only numeric arrays may be stored in a session")
+        stream=BytesIO();np.save(stream,array,allow_pickle=False)
+        return self._store(stream.getvalue(), ".npy")
+
+    def table(self, text: str, _name: str) -> str:
+        return self._store(text.encode("utf-8"), ".csv")
+
+    def channel_scans(self, channel):
+        existing = _channel_asset_refs(channel, self.root)
+        if existing is not None:
+            if all((self.root / ref[6:]).is_file() for ref in existing):
+                return existing
+        mz = self.array(np.concatenate([scan.mz for scan in channel.scans])
+                        if channel.scans else np.array([], dtype=float))
+        intensity = self.array(np.concatenate([scan.intensity for scan in channel.scans])
+                               if channel.scans else np.array([], dtype=float))
+        _remember_channel_assets(channel, self.root, mz, intensity)
+        return mz, intensity
+
+
+class _IncrementalAssetReader:
+    def __init__(self, asset_root: Path):
+        self.root=Path(asset_root)
+
+    def _load(self, ref: str, ext: str) -> bytes:
+        if not isinstance(ref, str) or not ref.startswith("asset:"):
+            raise ValueError("Invalid incremental session asset reference")
+        name=ref[6:]
+        # Strictly validate the digest-based name to reject traversals and
+        # arbitrary file reads from a supplied project manifest.
+        import re
+        if not re.fullmatch(r"[0-9a-f]{64}"+re.escape(ext)+r"\.z", name):
+            raise ValueError("Invalid incremental session asset filename")
+        path=self.root/name
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing linked session asset {name}. Keep the session's .assets folder alongside the .hplcms file; or use Save portable session.")
+        raw=zlib.decompress(path.read_bytes())
+        if hashlib.sha256(raw).hexdigest()!=name[:64]:
+            raise ValueError(f"Session asset checksum mismatch: {name}")
+        return raw
+
+    def array(self, ref):
+        if ref is None:return None
+        return np.load(BytesIO(self._load(ref, ".npy")),allow_pickle=False)
+
+    def table(self, ref):
+        return self._load(ref, ".csv").decode("utf-8")
 
 
 def _molecule(obj):
@@ -124,7 +238,7 @@ def save_project(path, *, general_traces=(), general_datasets=(), sequence=None,
                  overlay_traces=(), annotations=(), chrom_annotations=(), defined_peaks=(),
                  chrom_defined_peaks=(), plot_settings=None, ui_state=None,
                  results_df=None, molecule=None, chemdraw_molecule=None, oligo_result=None,
-                 include_originals=False):
+                 include_originals=False, storage="embedded", asset_root=None):
     """Write a complete, reloadable analysis snapshot atomically.
 
     If include_originals=True, include source files/folders where accessible;
@@ -134,14 +248,25 @@ def save_project(path, *, general_traces=(), general_datasets=(), sequence=None,
     path.parent.mkdir(parents=True,exist_ok=True)
     if path.suffix.lower()!=EXTENSION:
         path=path.with_suffix(EXTENSION)
+    if storage not in {"embedded", "incremental"}:
+        raise ValueError(f"Unsupported session storage mode: {storage}")
+    if storage == "incremental" and include_originals:
+        raise ValueError("Portable original data must use embedded session storage")
+    assets = (Path(asset_root).expanduser().resolve() if asset_root is not None
+              else path.with_suffix(".assets")) if storage == "incremental" else None
+    if assets is not None and assets.parent != path.parent:
+        raise ValueError("Linked assets must be in the same folder as the session")
     tmp_fd,tmp_name=tempfile.mkstemp(prefix=f".{path.stem}.",suffix=".tmp",dir=path.parent)
     os.close(tmp_fd)
     try:
-        with zipfile.ZipFile(tmp_name,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=5,allowZip64=True) as z:
-            w=_ArchiveWriter(z)
-            state={"format":"HPLC-LCMS-Toolkit session", "format_version":VERSION,
-                   "application_version":"6.1.0", "created_utc":datetime.now(timezone.utc).isoformat(),
-                   "source_mode":"portable" if include_originals else "linked",
+        with zipfile.ZipFile(tmp_name,"w",compression=zipfile.ZIP_DEFLATED,
+                             compresslevel=1 if assets else 5,allowZip64=True) as z:
+            w=_IncrementalAssetWriter(assets) if assets is not None else _ArchiveWriter(z)
+            state={"format":"HPLC-LCMS-Toolkit session",
+                   "format_version":INCREMENTAL_VERSION if assets else VERSION,
+                   "asset_directory":assets.name if assets is not None else None,
+                   "application_version":"6.1.7", "created_utc":datetime.now(timezone.utc).isoformat(),
+                   "source_mode":"incremental-linked" if assets else ("portable" if include_originals else "linked"),
                    "plot_settings":(plot_settings or PlotSettings()).to_dict(),
                    "ui_state":_plain(ui_state or {}),
                    "molecule":_molecule(molecule),"chemdraw_molecule":_molecule(chemdraw_molecule),
@@ -159,7 +284,8 @@ def save_project(path, *, general_traces=(), general_datasets=(), sequence=None,
                 state["general_traces"].append(entry)
             for i,ds in enumerate(general_datasets):
                 name=f"tables/{i:05d}.csv"
-                z.writestr(name,ds.frame.to_csv(index=False))
+                if assets is not None:name=w.table(ds.frame.to_csv(index=False),name)
+                else:z.writestr(name,ds.frame.to_csv(index=False))
                 state["general_datasets"].append(dict(name=ds.name,source_path=str(ds.source_path),
                         encoding=ds.encoding,delimiter=ds.delimiter,table=name))
             for tr in overlay_traces:
@@ -167,8 +293,10 @@ def save_project(path, *, general_traces=(), general_datasets=(), sequence=None,
                 entry.update(x=w.array(tr.x),y=w.array(tr.y))
                 state["overlay_traces"].append(entry)
             if results_df is not None and not results_df.empty:
-                z.writestr("tables/results.csv", results_df.to_csv(index=False))
-                state["results_table"]="tables/results.csv"
+                name="tables/results.csv"
+                if assets is not None:name=w.table(results_df.to_csv(index=False),name)
+                else:z.writestr(name,results_df.to_csv(index=False))
+                state["results_table"]=name
             if sequence is not None:
                 sd=dict(name=sequence.name,source=str(sequence.source),injections=[])
                 for inj in sequence.injections:
@@ -183,8 +311,11 @@ def save_project(path, *, general_traces=(), general_datasets=(), sequence=None,
                         cd["scan_lengths"]=lengths
                         cd["scan_times"]=[float(scan.time_min) for scan in ch.scans]
                         cd["scan_tics"]=[None if scan.tic is None else int(scan.tic) for scan in ch.scans]
-                        cd["scan_mz"]=w.array(np.concatenate([sc.mz for sc in ch.scans]) if ch.scans else np.array([],dtype=float))
-                        cd["scan_intensity"]=w.array(np.concatenate([sc.intensity for sc in ch.scans]) if ch.scans else np.array([],dtype=float))
+                        if assets is not None:
+                            cd["scan_mz"], cd["scan_intensity"] = w.channel_scans(ch)
+                        else:
+                            cd["scan_mz"]=w.array(np.concatenate([sc.mz for sc in ch.scans]) if ch.scans else np.array([],dtype=float))
+                            cd["scan_intensity"]=w.array(np.concatenate([sc.intensity for sc in ch.scans]) if ch.scans else np.array([],dtype=float))
                         ij["channels"][key]=cd
                     ij["chromatograms"]={}
                     for key,d in inj.chromatograms.items():
@@ -222,6 +353,7 @@ class LoadedProject:
     ui_state: dict
     warnings: list[str]
     extraction_directory: tempfile.TemporaryDirectory | None = None
+    storage_mode: str = "embedded"
 
     def cleanup(self):
         if self.extraction_directory:
@@ -235,8 +367,15 @@ def load_project(path) -> LoadedProject:
     try:
         with zipfile.ZipFile(path,"r") as z:
             st=json.loads(z.read("session.json"))
-            if st.get("format")!="HPLC-LCMS-Toolkit session" or st.get("format_version")!=VERSION:
+            if st.get("format")!="HPLC-LCMS-Toolkit session" or st.get("format_version") not in {VERSION,INCREMENTAL_VERSION}:
                 raise ValueError("Incompatible or invalid HPLC-LCMS session format")
+            if st.get("format_version")==INCREMENTAL_VERSION:
+                directory=st.get("asset_directory")
+                if not isinstance(directory,str) or not directory.endswith(".assets") or Path(directory).name!=directory:
+                    raise ValueError("Invalid incremental session asset directory")
+                assets_reader=_IncrementalAssetReader(path.parent/directory)
+            else:
+                assets_reader=None
             warnings=list(st.get("originals_warnings",[]))
             embedded=st.get("embedded_originals",{})
             replacements={}
@@ -266,7 +405,9 @@ def load_project(path) -> LoadedProject:
                 for old,new in replacements.items():
                     if raw.startswith(old+os.sep):return Path(new)/Path(raw).relative_to(old)
                 return Path(raw)
-            r=_ArchiveReader(z)
+            r=assets_reader or _ArchiveReader(z)
+            def read_table(ref):
+                return r.table(ref) if assets_reader is not None else z.read(ref).decode("utf-8")
             traces=[]
             for item in st.get("general_traces",[]):
                 fields_=dict(item)
@@ -275,7 +416,7 @@ def load_project(path) -> LoadedProject:
             datasets=[]
             for item in st.get("general_datasets",[]):
                 datasets.append(TabularDataset(name=item["name"],source_path=source(item["source_path"]),
-                    frame=pd.read_csv(StringIO(z.read(item["table"]).decode("utf-8"))),
+                    frame=pd.read_csv(StringIO(read_table(item["table"]))),
                     delimiter=item["delimiter"],encoding=item["encoding"]))
             # Keep trace/table source identity aligned even when a project made
             # on Linux is opened on Windows or portable originals are relocated.
@@ -311,6 +452,9 @@ def load_project(path) -> LoadedProject:
                                                   mz=r.array(sc["mz"]),intensity=r.array(sc["intensity"])) for sc in cd["scans"])
                         channels[key]=MSChannel(name=cd["name"],polarity=cd["polarity"],scans=scans,
                             source_path=source(cd["source_path"]),metadata=cd.get("metadata",{}))
+                        if assets_reader is not None and "scan_lengths" in cd:
+                            _remember_channel_assets(channels[key],assets_reader.root,
+                                cd["scan_mz"],cd["scan_intensity"])
                     chromatograms={}
                     for key,dd in ij.get("chromatograms",{}).items():
                         chromatograms[key]=ChromatogramDataset(name=dd["name"],detector=dd["detector"],
@@ -327,7 +471,7 @@ def load_project(path) -> LoadedProject:
                 sequence=Sequence(name=sd["name"],source=source(sd["source"]),injections=injections)
             results=pd.DataFrame()
             if st.get("results_table"):
-                results=pd.read_csv(StringIO(z.read(st["results_table"]).decode("utf-8")))
+                results=pd.read_csv(StringIO(read_table(st["results_table"])))
             return LoadedProject(plot_settings=PlotSettings.from_dict(st["plot_settings"]),
                  general_traces=traces,general_datasets=datasets,sequence=sequence,overlay_traces=overlays,
                  annotations=[PeakAnnotation(**v) for v in st.get("annotations",[])],
@@ -339,7 +483,8 @@ def load_project(path) -> LoadedProject:
                      "hits":[OligomerHit(**v) for v in st["oligo_result"]["hits"]]})
                      if st.get("oligo_result") else None),molecule=_restore_molecule(st.get("molecule")),
                  chemdraw_molecule=_restore_molecule(st.get("chemdraw_molecule")),
-                 ui_state=st.get("ui_state",{}),warnings=warnings,extraction_directory=temporary)
+                 ui_state=st.get("ui_state",{}),warnings=warnings,extraction_directory=temporary,
+                 storage_mode="incremental" if assets_reader is not None else "embedded")
     except BaseException:
         if temporary:temporary.cleanup()
         raise

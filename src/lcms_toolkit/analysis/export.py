@@ -52,6 +52,12 @@ def export_oligohunter(result: OligoHunterResult, path: str | Path, *, columns: 
         table.to_csv(dest, index=False)
         legend = dest.with_name(dest.stem + "_interpretation.txt")
         lines = ["OligoHunter interpretation legend", "", OLIGOHUNTER_INTERPRETATION_NOTES, ""]
+        if result.settings.get('terminal_n') or result.settings.get('terminal_c') or result.settings.get('terminal_config'):
+            lines += ["", "Terminal chemistry used in this search:"]
+            for name in ('terminal_n','terminal_c','terminal_config','terminal_length_definition','repeat_count_definition'):
+                if result.settings.get(name):
+                    lines += [f'{name}: {result.settings[name]}']
+            lines += ["n = repeated monomer count; terminal building blocks add their own residue and one water loss each.", ""]
         for label, desc in OLIGOHUNTER_STATUS_GUIDE.items():
             lines.extend([label, desc, ""])
         lines.extend([

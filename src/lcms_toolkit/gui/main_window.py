@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import traceback
+import copy
 
 import numpy as np
 import pandas as pd
@@ -25,11 +26,13 @@ from lcms_toolkit.analysis.oligohunter import (
     run_oligohunter,
     search_targets,
     SearchTarget,
+    add_terminals_to_target,
     OLIGOHUNTER_STATUS_GUIDE,
     OLIGOHUNTER_INTERPRETATION_NOTES,
 )
 from lcms_toolkit.analysis.export import export_oligohunter
 from lcms_toolkit.chemistry.formula import molecule_from_formula, molecule_from_mass, MoleculeDefinition
+from lcms_toolkit.chemistry.termini import (terminal_catalogue, custom_group, terminal_product, terminal_series_label)
 from lcms_toolkit.chemistry.amino_acids import (
     AminoAcid,
     amino_acid_library,
@@ -297,7 +300,7 @@ class ChemDrawSelectionDialog(QtWidgets.QDialog):
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.6")
+        self.setWindowTitle("HPLC / LC-MS Toolkit v6.2.0")
         self.resize(1500, 900)
 
         self.sequence = None
@@ -310,6 +313,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.defined_peaks: list[DefinedPeak] = []
         self.chrom_defined_peaks: list[DefinedChromatogramPeak] = []
         self.oligo_result = None
+        # The choices are serialized as JSON-compatible UI state; no native Qt
+        # objects or formula-derived caches enter a saved analysis session.
+        self._terminal_config = {
+            'N': {'key':'none'}, 'C': {'key':'none'}, 'include_unmodified':False,
+        }
         self._results_df = pd.DataFrame()
         self._result_raw_columns: list[str] = []
         self._visible_result_columns: set[str] = set()
@@ -360,6 +368,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self._general_plot_signature = None
         self._session_path = None
         self._session_dirty = False
+        self._session_revision = 0
+        self._autosaved_revision = -1
+        self._session_storage_mode = "incremental"
+        self._session_save_worker = None
+        self._session_save_failure = None
+        self._session_save_target = None
+        self._session_save_kind = None
+        self._session_save_new_storage = "incremental"
+        self._session_save_revision = 0
+        self._session_load_worker = None
+        self._session_open_source = None
+        self._session_open_selected = None
+        self._pending_close_after_save = False
         self._session_restoring = False
         self._session_temporary = None
         self._autosave_timer = QtCore.QTimer(self)
@@ -589,6 +610,20 @@ class MainWindow(QtWidgets.QMainWindow):
             "}"
         )
         oligo_layout.addWidget(self.molecule_summary)
+
+        termini_row = QtWidgets.QHBoxLayout()
+        self.terminal_groups_btn = QtWidgets.QPushButton("Initiators / terminal caps…")
+        self.terminal_groups_btn.setToolTip(
+            "Specify an N-terminal initiator and/or C-terminal cap. A full "
+            "starter block forms an additional amide bond (−H₂O); an end cap "
+            "changes the existing chain-end formula without adding a residue.")
+        termini_row.addWidget(self.terminal_groups_btn)
+        termini_row.addStretch(1)
+        oligo_layout.addLayout(termini_row)
+        self.terminal_summary_label = QtWidgets.QLabel("Standard free ends; no initiator")
+        self.terminal_summary_label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        self.terminal_summary_label.setWordWrap(True)
+        oligo_layout.addWidget(self.terminal_summary_label)
 
         search_form = QtWidgets.QFormLayout()
         self.nmin_spin = ScrollSafeSpinBox(); self.nmin_spin.setRange(1, 100); self.nmin_spin.setValue(2)
@@ -828,6 +863,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.seq_add_btn.clicked.connect(self._append_sequence_aa); self.seq_clear_btn.clicked.connect(lambda: self.sequence_edit.clear()); self.sequence_calc_btn.clicked.connect(self._apply_sequence); self.sequence_edit.returnPressed.connect(self._apply_sequence)
         self.chemdraw_btn.clicked.connect(self._load_chemdraw)
         self.run_oligo_btn.clicked.connect(self._run_oligohunter); self.oligo_help_btn.clicked.connect(lambda: self.tabs.setCurrentWidget(self.oligo_help_text)); self.export_results_btn.clicked.connect(self._export_results)
+        self.terminal_groups_btn.clicked.connect(self._configure_terminal_groups)
         self.plot_settings_btn.clicked.connect(self._edit_plot_settings); self.export_qt_btn.clicked.connect(self._export_default_plot); self.export_plot_btn.clicked.connect(self._export_alternate_plot); self.zoom_btn.clicked.connect(self._activate_zoom_mode); self.pan_btn.clicked.connect(self._activate_pan_mode); self.reset_view_btn.clicked.connect(self._reset_plot_view); self.auto_y_btn.clicked.connect(self._auto_y_visible)
         self.add_overlay_btn.clicked.connect(self._add_current_to_overlay); self.overlay_toggle_btn.toggled.connect(self._toggle_overlay); self.overlay_norm_combo.currentIndexChanged.connect(self._redraw_if_overlay); self.overlay_offset_spin.valueChanged.connect(self._redraw_if_overlay); self.overlay_remove_btn.clicked.connect(self._remove_overlay_selected); self.overlay_clear_btn.clicked.connect(self._clear_overlay); self.overlay_edit_btn.clicked.connect(self._edit_selected_overlay_trace); self.overlay_table.itemChanged.connect(self._overlay_item_changed); self.overlay_table.cellDoubleClicked.connect(self._overlay_cell_double_clicked)
         self.results_table.itemSelectionChanged.connect(self._highlight_selected_oligomer); self.column_preset_combo.currentTextChanged.connect(self._apply_column_preset); self.choose_columns_btn.clicked.connect(self._choose_result_columns); self.annotate_oligo_btn.clicked.connect(self._annotate_selected_oligomers)
@@ -845,11 +881,13 @@ class MainWindow(QtWidgets.QMainWindow):
         open_session_action = file_menu.addAction("Open analysis session…")
         save_session_action = file_menu.addAction("Save session")
         save_as_session_action = file_menu.addAction("Save session as…")
-        save_portable_action = file_menu.addAction("Save portable session with original files…")
+        save_standalone_action = file_menu.addAction("Export self-contained session snapshot…")
+        save_portable_action = file_menu.addAction("Export portable session with original files…")
         save_session_action.setShortcut(QtGui.QKeySequence.StandardKey.Save)
         open_session_action.setShortcut(QtGui.QKeySequence.StandardKey.Open)
         save_session_action.triggered.connect(self._save_session)
         save_as_session_action.triggered.connect(lambda:self._save_session_as(portable=False))
+        save_standalone_action.triggered.connect(lambda:self._save_session_as(standalone=True))
         save_portable_action.triggered.connect(lambda:self._save_session_as(portable=True))
         open_session_action.triggered.connect(self._open_session)
         # Track meaningful user edits for autosave and the unsaved marker. The
@@ -895,6 +933,7 @@ class MainWindow(QtWidgets.QMainWindow):
         <ul><li><b>Pattern supported:</b> at least two informative isotope peaks matched and score ≥70/100.</li><li><b>Partial support:</b> at least one informative isotope peak matched but the full criterion was not met.</li><li><b>No supporting isotopes:</b> isotope evidence is weak/absent; this is not a rejection.</li></ul>
         <h3>Target inputs</h3>
         <ul><li><b>Manual mass:</b> mass-only search; formula isotope matching is unavailable.</li><li><b>Molecular formula:</b> calculates monoisotopic exact mass and average molar mass.</li><li><b>Amino acid library:</b> the 20 canonical proteinogenic amino acids plus saved custom entries.</li><li><b>Amino-acid sequence:</b> e.g. Gly-Ala-Gly; internal peptide-bond formation automatically subtracts water.</li><li><b>ChemDraw:</b> .cdxml/.cdx structures are parsed with RDKit; review counterions/disconnected fragments before searching.</li><li><b>Mixed AA compositions:</b> generates unique compositions. Sequence permutations with the same MS1 formula/mass are collapsed and the number of possible ordered sequences is reported.</li></ul>
+        <h3>Terminal initiators and end caps</h3><p>The N/C-terminal choices support distinct full-molecule end-residue blocks and additive end caps. An additional terminal block contributes one molecule and removes one extra H₂O when coupled. An acetyl group (+C₂H₂O) or methyl-ester end modification (+CH₂) changes an existing end without adding another condensation. The repeat length n always counts unmodified monomer units, so pGlu–Ala₂ has three total residues. Formula-based target isotope patterns include the terminal groups; mass-only custom choices cannot support isotope matching.</p>
         <h3>CSV spectra</h3><p>Pre-aggregated CSV/text exports can be searched, but scan persistence is unavailable. The supplied Agilent-style UTF-16/tab-delimited headerless spectra are detected automatically.</p>
         <h3>Mouse wheel</h3><p>The mouse wheel changes only the <b>displayed intensity scale</b>. It does not change m/z limits or numerical intensities. Use box Zoom for an m/z region, Pan to move it, Auto Y to fit visible peaks, and Reset view for the full spectrum.</p>
         </body></html>"""
@@ -1539,6 +1578,16 @@ class MainWindow(QtWidgets.QMainWindow):
             self.statusBar().showMessage("SciencePlots NOT LOADED: preview is fallback; activate environment and run python -m pip install SciencePlots",15000)
 
     def closeEvent(self,event):
+        # A background worker can still emit a queued callback referencing
+        # this window. Deleting Qt objects while it runs can terminate the
+        # entire Spyder kernel, not merely close a Python window.
+        if self._session_save_worker is not None:
+            self._pending_close_after_save=True
+            self.statusBar().showMessage("Finishing the session save before closing the window.",12000)
+            event.ignore();return
+        if self._loading or self._workers:
+            self.statusBar().showMessage("A data import is still active; close after the import completes.", 12000)
+            event.ignore();return
         if self._session_dirty and (self.sequence is not None or self.general_traces or self.general_datasets):
             choice=QtWidgets.QMessageBox.question(self,"Unsaved analysis progress",
                 "Save your current analysis session before closing?",
@@ -1546,20 +1595,26 @@ class MainWindow(QtWidgets.QMainWindow):
                 QtWidgets.QMessageBox.StandardButton.Save)
             if choice==QtWidgets.QMessageBox.StandardButton.Cancel:
                 event.ignore();return
-            if choice==QtWidgets.QMessageBox.StandardButton.Save and not self._save_session():
-                event.ignore();return
+            if choice==QtWidgets.QMessageBox.StandardButton.Save:
+                if not self._save_session():event.ignore();return
+                if self._session_save_worker is not None:
+                    self._pending_close_after_save=True
+                    event.ignore();return
+        self._autosave_timer.stop()
+        self._auto_peak_timer.stop()
         if self.sequence: cleanup_sequence(self.sequence)
         if self._session_temporary:self._session_temporary.cleanup();self._session_temporary=None
         super().closeEvent(event)
 
     def _mark_session_dirty(self, *_args):
         if self._session_restoring:return
+        self._session_revision += 1
         self._session_dirty = True
         self._session_update_title()
 
     def _session_update_title(self):
         suffix=f" — {self._session_path.name}" if self._session_path else " — unsaved session"
-        self.setWindowTitle("HPLC / LC-MS Toolkit v6.1.6"+suffix+(" *" if self._session_dirty else ""))
+        self.setWindowTitle("HPLC / LC-MS Toolkit v6.2.0"+suffix+(" *" if self._session_dirty else ""))
 
     def _session_ui_state(self):
         ranges = None
@@ -1596,6 +1651,7 @@ class MainWindow(QtWidgets.QMainWindow):
              lower_panel_visible=self.lower_panel_btn.isChecked(),
              ms_marker_default=self.ms_marker_style_combo.currentData(),
              input_mode=self.input_mode_combo.currentText(),
+             terminal_config=self._terminal_config,
              oligo_sequence=self.sequence_edit.text(),
              manual_name=self.manual_name.text(),manual_mass=self.mass_spin.value(),
              auto_peaks=self.auto_peak_labels_check.isChecked(),
@@ -1611,23 +1667,130 @@ class MainWindow(QtWidgets.QMainWindow):
              mixed_aa_codes=[self.mix_list.item(i).data(QtCore.Qt.ItemDataRole.UserRole)
                               for i in range(self.mix_list.count()) if self.mix_list.item(i).checkState()==QtCore.Qt.CheckState.Checked])
 
-    def _write_session(self, path, *, portable=False, autosave=False):
-        if self._loading:
-            if not autosave:QtWidgets.QMessageBox.warning(self,"Loading in progress","Finish importing data before saving a session.")
+    def _capture_session_snapshot(self):
+        """Collect Qt control values on the GUI thread; move disk work off-thread.
+
+        Numerical arrays and already-parsed MS scans are treated as immutable
+        and are kept by reference; small mutable UI metadata is copied. Data
+        transformations in this toolkit produce new traces instead of writing
+        into imported arrays. This prevents a 500 MB copy in the UI thread.
+        """
+        if self._loading or self._workers:
+            raise RuntimeError("Finish the current data import before saving")
+        datasets=[copy.copy(ds) for ds in self.general_datasets]
+        traces=[]
+        for tr in self.general_traces:
+            clone=copy.copy(tr)
+            clone.processing=list(tr.processing)
+            traces.append(clone)
+        seq=self.sequence
+        if seq is not None:
+            seq=copy.copy(seq)
+            seq.injections=[]
+            for original in self.sequence.injections:
+                clone=copy.copy(original)
+                clone.channels=dict(original.channels)
+                clone.chromatograms=dict(original.chromatograms)
+                clone.metadata=dict(original.metadata)
+                seq.injections.append(clone)
+        return dict(general_traces=traces,general_datasets=datasets,sequence=seq,
+            overlay_traces=[copy.copy(v) for v in self.overlay_traces],
+            annotations=copy.deepcopy(self.annotations),
+            chrom_annotations=copy.deepcopy(self.chrom_annotations),
+            defined_peaks=copy.deepcopy(self.defined_peaks),
+            chrom_defined_peaks=copy.deepcopy(self.chrom_defined_peaks),
+            plot_settings=copy.copy(self.plot_settings),
+            ui_state=copy.deepcopy(self._session_ui_state()),
+            results_df=self._results_df.copy(deep=True),
+            molecule=copy.deepcopy(self.current_molecule),
+            oligo_result=copy.deepcopy(self.oligo_result),
+            chemdraw_molecule=copy.deepcopy(self.chemdraw_molecule))
+
+    def _session_worker_success(self, written):
+        """Runs in the UI thread after an atomic background save succeeds."""
+        kind=self._session_save_kind
+        if kind=="manual":
+            self._autosaved_revision=self._session_save_revision
+            self._session_path=Path(written)
+            self._session_storage_mode=self._session_save_new_storage
+            self._session_dirty=(self._session_revision != self._session_save_revision)
+            self._session_update_title()
+            self._remember_export_directory(written)
+            self.statusBar().showMessage(f"Saved analysis session: {written}",12000)
+        elif kind=="copy":
+            # Exporting a portable copy must not silently replace the active
+            # linked session. Otherwise the next Ctrl+S could turn the
+            # portable project back into a linked one without warning.
+            self._remember_export_directory(written)
+            self.statusBar().showMessage(f"Exported self-contained session copy: {written}",12000)
+        else:
+            self._autosaved_revision=self._session_save_revision
+            self.statusBar().showMessage("Session recovery checkpoint saved",4000)
+
+    def _session_worker_error(self, error):
+        self._session_save_failure=error
+        if self._session_save_kind=="autosave":
+            self.statusBar().showMessage(f"Session autosave failed: {error}",12000)
+        else:
+            self._show_error(RuntimeError(error))
+
+    def _session_worker_finished(self):
+        worker=self._session_save_worker
+        if worker is not None:
+            try:self._workers.remove(worker)
+            except ValueError:pass
+        self._session_save_worker=None
+        self._session_save_kind=None
+        self._session_save_target=None
+        for btn in (self.open_data_btn,self.open_folder_btn,self.open_general_btn):
+            btn.setEnabled(not self._loading)
+        if self._pending_close_after_save:
+            self._pending_close_after_save=False
+            # A failed save or edits made during the save must prompt again.
+            QtCore.QTimer.singleShot(0,self.close)
+
+    def _write_session(self, path, *, portable=False, standalone=False, autosave=False):
+        if self._loading or self._session_save_worker is not None:
+            if not autosave:
+                self.statusBar().showMessage("A data load/save is already active.",10000)
             return False
         try:
-            written=save_project(path, general_traces=self.general_traces,
-                general_datasets=self.general_datasets,sequence=self.sequence,
-                overlay_traces=self.overlay_traces,annotations=self.annotations,
-                chrom_annotations=self.chrom_annotations,defined_peaks=self.defined_peaks,
-                chrom_defined_peaks=self.chrom_defined_peaks,
-                plot_settings=self.plot_settings,ui_state=self._session_ui_state(),
-                results_df=self._results_df,molecule=self.current_molecule,oligo_result=self.oligo_result,
-                chemdraw_molecule=self.chemdraw_molecule,include_originals=portable)
+            snapshot=self._capture_session_snapshot()
+            path=Path(path).expanduser().resolve()
+            if path.suffix.lower()!=EXTENSION:path=path.with_suffix(EXTENSION)
+            # For daily Save/Autosave: a lightweight manifest plus the same
+            # content-addressed .assets directory. For an explicit exported
+            # copy: old-compatible self-contained v1 format, optionally with
+            # original .D files (which can be very large).
+            # If the user explicitly opened a legacy self-contained session,
+            # Ctrl+S must keep it self-contained rather than silently turning
+            # a shareable single file into a linked, two-part project. Save As
+            # creates a new optimized linked session instead.
+            preserve_old=(not autosave and not portable and not standalone
+                          and self._session_path is not None
+                          and path==self._session_path
+                          and self._session_storage_mode=="embedded")
+            incremental=not (portable or standalone or preserve_old)
+            asset_session=self._session_path if autosave and self._session_path else path
+            assets=asset_session.with_suffix(".assets") if incremental else None
+            self._session_save_target=path
+            self._session_save_kind=("autosave" if autosave else "copy" if (portable or standalone) else "manual")
+            self._session_save_new_storage="incremental" if incremental else "embedded"
+            self._session_save_revision=self._session_revision
+            self._session_save_failure=None
+            worker=_FunctionWorker(save_project,path,**snapshot,
+                                   storage="incremental" if incremental else "embedded",
+                                   asset_root=assets,include_originals=portable)
+            self._session_save_worker=worker
+            self._workers.append(worker)
+            worker.signals.result.connect(self._session_worker_success)
+            worker.signals.error.connect(self._session_worker_error)
+            worker.signals.finished.connect(self._session_worker_finished)
+            for btn in (self.open_data_btn,self.open_folder_btn,self.open_general_btn):
+                btn.setEnabled(False)  # Do not replace source data mid-snapshot.
+            self.thread_pool.start(worker)
             if not autosave:
-                self._session_path=written;self._session_dirty=False;self._session_update_title()
-                self._remember_export_directory(written)
-                self.statusBar().showMessage(f"Saved analysis session: {written}",12000)
+                self.statusBar().showMessage(f"Saving session without blocking the plot: {path.name}",6000)
             return True
         except Exception as exc:
             if not autosave:self._show_error(exc)
@@ -1638,21 +1801,22 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._session_path:return self._write_session(self._session_path)
         return self._save_session_as(portable=False)
 
-    def _save_session_as(self,*,portable=False):
+    def _save_session_as(self,*,portable=False,standalone=False):
         if not (self.sequence or self.general_traces or self.general_datasets):
             QtWidgets.QMessageBox.information(self,"Empty session","Load and analyze data before saving a session.")
             return False
         previous=self._export_default_file(
             self._session_path.stem if self._session_path else
             (self._plot_export_basename() + "_session"), ".hplcms")
-        title="Save portable analysis session (includes raw files)" if portable else "Save analysis session"
+        title=("Export portable session (includes original instrument files)" if portable
+               else "Export standalone snapshot" if standalone else "Save analysis session")
         path,_=QtWidgets.QFileDialog.getSaveFileName(self,title,previous,"HPLC/LC-MS sessions (*.hplcms)")
-        return self._write_session(path,portable=portable) if path else False
+        return self._write_session(path,portable=portable,standalone=standalone) if path else False
 
     def _autosave_session(self):
-        # Avoid large embedded-original copies in periodic checkpoints. The
-        # linked snapshot still preserves all currently loaded arrays.
-        if self._session_path is not None and self._session_dirty and not self._loading:
+        if (self._session_path is not None and self._session_dirty
+                and not self._loading and self._session_save_worker is None
+                and self._session_revision > self._autosaved_revision):
             dest=self._session_path.with_name(self._session_path.stem+".autosave.hplcms")
             self._write_session(dest,autosave=True)
 
@@ -1676,17 +1840,50 @@ class MainWindow(QtWidgets.QMainWindow):
                 QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
                 QtWidgets.QMessageBox.StandardButton.Yes)
             if answer==QtWidgets.QMessageBox.StandardButton.Yes:selected=recovery
+        self._set_loading(True,"Loading numerical session data in background…")
+        self._session_open_source=source
+        self._session_open_selected=selected
+        worker=_FunctionWorker(load_project,selected)
+        self._session_load_worker=worker
+        self._workers.append(worker)
+        # Direct QObject-bound slots guarantee Qt delivers UI changes on the
+        # MainWindow's thread rather than invoking a free lambda in a worker.
+        worker.signals.result.connect(self._session_load_ready)
+        worker.signals.error.connect(self._session_load_error)
+        worker.signals.finished.connect(self._session_load_finished)
+        self.thread_pool.start(worker)
+
+    @QtCore.Slot(object)
+    def _session_load_ready(self, project):
+        self._loaded_session_ready(project,self._session_open_source,self._session_open_selected)
+
+    @QtCore.Slot(str)
+    def _session_load_error(self, tb):
+        self._show_error(RuntimeError(tb))
+
+    @QtCore.Slot()
+    def _session_load_finished(self):
+        worker=self._session_load_worker
+        self._session_load_worker=None
+        self._session_open_source=None
+        self._session_open_selected=None
+        if worker is not None:self._load_worker_finished(worker)
+
+    def _loaded_session_ready(self, project, source, selected):
+        """Qt-thread restore; disk reads and array decompression are completed."""
         try:
-            project=load_project(selected)
             self._restore_session(project)
             self._session_path=source
+            self._session_storage_mode=project.storage_mode
             self._session_dirty=(selected!=source)
+            self._session_revision+=1
+            self._autosaved_revision=(self._session_revision-1 if self._session_dirty else self._session_revision)
             self._session_update_title()
-            self.statusBar().showMessage(f"Loaded saved analysis: {selected}",15000)
+            self.statusBar().showMessage(f"Loaded analysis: {selected}",12000)
             if project.warnings:
                 QtWidgets.QMessageBox.warning(self,"Session source warnings","\n".join(project.warnings[:8]))
         except Exception as exc:
-            if 'project' in locals() and project.extraction_directory is not self._session_temporary:
+            if project.extraction_directory is not self._session_temporary:
                 project.cleanup()
             self._show_error(exc)
 
@@ -1743,6 +1940,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self.auto_peak_count_spin.setValue(int(st.get("auto_peak_count",12)))
             self.auto_peak_threshold_spin.setValue(float(st.get("auto_peak_minimum",2)))
             self.input_mode_combo.setCurrentText(st.get("input_mode",self.input_mode_combo.currentText()))
+            cfg=st.get('terminal_config')
+            if isinstance(cfg,dict):
+                self._terminal_config=cfg
+            self._update_terminal_summary()
             self.sequence_edit.setText(st.get("oligo_sequence",""))
             self.formula_edit.setText(st.get("formula_text",""))
             if st.get("aa_selection"):self.aa_combo.setCurrentText(st["aa_selection"])
@@ -2644,25 +2845,151 @@ class MainWindow(QtWidgets.QMainWindow):
             if item.checkState()==QtCore.Qt.CheckState.Checked:codes.append(item.data(QtCore.Qt.ItemDataRole.UserRole))
         return codes
 
+    def _selected_terminal_group(self, position: str):
+        """Resolve validated chemistry only when previewing or searching."""
+        row = dict(self._terminal_config.get(position) or {'key':'none'})
+        key = str(row.get('key','none'))
+        if key == 'none':
+            return None
+        if key in {'custom_block','custom_cap'}:
+            return custom_group(
+                name=str(row.get('name','')).strip(),
+                label=str(row.get('label','')).strip(),
+                position=position,
+                kind='block' if key=='custom_block' else 'cap',
+                formula=str(row.get('formula','')).strip(),
+                exact_mass=float(row.get('mass',0)),
+            )
+        catalog=terminal_catalogue(position)
+        if key not in catalog:
+            raise ValueError(f"Unknown {position}-terminal preset: {key}")
+        return catalog[key]
+
+    def _update_terminal_summary(self):
+        try:
+            ng=self._selected_terminal_group('N')
+            cg=self._selected_terminal_group('C')
+            desc=[]
+            if ng:desc.append(f'N: {ng.label} ({"added unit" if ng.kind=="block" else "end cap"})')
+            if cg:desc.append(f'C: {cg.label} ({"added unit" if cg.kind=="block" else "end cap"})')
+            if self._terminal_config.get('include_unmodified') and (ng or cg):
+                desc.append('also search unmodified oligomers')
+            self.terminal_summary_label.setText(' | '.join(desc) if desc else 'Standard free ends; no initiator')
+        except (ValueError,KeyError) as exc:
+            self.terminal_summary_label.setText(f'Terminal configuration invalid: {exc}')
+
+    def _configure_terminal_groups(self):
+        """Two genuinely distinct options: another *unit* vs an end *delta*."""
+        dialog=QtWidgets.QDialog(self)
+        dialog.setWindowTitle('OligoHunter — terminal initiators and end caps')
+        dialog.resize(550,460)
+        main=QtWidgets.QVBoxLayout(dialog)
+        explanation=QtWidgets.QLabel(
+            'A terminal building block contributes one complete additional molecule '
+            'and forms an extra peptide bond (−H₂O). An end cap modifies the existing '
+            'terminal group and does not add a repeat unit or remove another H₂O. '
+            'Only one N-terminal and one C-terminal group can be selected.')
+        explanation.setWordWrap(True);main.addWidget(explanation)
+        groups={}
+        for position,heading in [('N','N terminus / initiating block'),('C','C terminus / terminating block')]:
+            area=QtWidgets.QGroupBox(heading);form=QtWidgets.QFormLayout(area)
+            combo=ScrollSafeComboBox();combo.addItem('None (unmodified)', 'none')
+            for key,group in terminal_catalogue(position).items():
+                human='Extra terminal residue; −H₂O' if group.kind=='block' else 'End cap; formula delta'
+                combo.addItem(f'{group.name} — {human}',key)
+            combo.addItem('Custom full terminal building block (−H₂O)', 'custom_block')
+            combo.addItem('Custom additive end cap (no H₂O loss)', 'custom_cap')
+            prior=dict(self._terminal_config.get(position) or {})
+            ix=combo.findData(prior.get('key','none'))
+            combo.setCurrentIndex(max(ix,0))
+            custom_name=QtWidgets.QLineEdit(str(prior.get('name','')))
+            custom_label=QtWidgets.QLineEdit(str(prior.get('label','')))
+            custom_formula=QtWidgets.QLineEdit(str(prior.get('formula','')))
+            custom_formula.setPlaceholderText('e.g. C5H7NO3; full group or additive delta')
+            custom_mass=ScrollSafeDoubleSpinBox();custom_mass.setDecimals(6)
+            custom_mass.setRange(0,1e6);custom_mass.setValue(float(prior.get('mass',0)))
+            custom_mass.setSpecialValueText('calculate from formula')
+            custom_mass.setToolTip('For mass-only groups, enter exact neutral mass in Da; isotope matching is unavailable.')
+            form.addRow('Selection',combo)
+            form.addRow('Custom name',custom_name)
+            form.addRow('Custom plot label',custom_label)
+            form.addRow('Custom formula',custom_formula)
+            form.addRow('Custom exact mass (Da)',custom_mass)
+            def toggle(_=None,c=combo,fields=(custom_name,custom_label,custom_formula,custom_mass)):
+                active=str(c.currentData()).startswith('custom_')
+                for w in fields:w.setEnabled(active)
+            combo.currentIndexChanged.connect(toggle);toggle()
+            main.addWidget(area)
+            groups[position]=(combo,custom_name,custom_label,custom_formula,custom_mass)
+        also=QtWidgets.QCheckBox('Also search the unmodified oligomer series')
+        also.setChecked(bool(self._terminal_config.get('include_unmodified',False)))
+        main.addWidget(also)
+        note=QtWidgets.QLabel('Example: pGlu–Ala₂ contains two added alanine units PLUS one pGlu end residue; '
+            'Ac–Ala₂ is an acetylated di-alanine with no extra residue. '
+            'Confirm the proposed end-group chemistry and reactive functionality independently.')
+        note.setWordWrap(True);main.addWidget(note)
+        buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok|QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        main.addWidget(buttons)
+        buttons.accepted.connect(dialog.accept);buttons.rejected.connect(dialog.reject)
+        if dialog.exec()!=QtWidgets.QDialog.DialogCode.Accepted:return
+        config={'include_unmodified':also.isChecked()}
+        for position,(choice,name,label,formula,mass) in groups.items():
+            config[position]={'key':choice.currentData(), 'name':name.text().strip(),
+                              'label':label.text().strip(),'formula':formula.text().strip(),
+                              'mass':mass.value()}
+        old=self._terminal_config
+        self._terminal_config=config
+        try:
+            self._selected_terminal_group('N');self._selected_terminal_group('C')
+        except Exception as exc:
+            self._terminal_config=old
+            self._show_error(exc)
+            return
+        self._update_terminal_summary()
+        if hasattr(self,'_mark_session_dirty'):self._mark_session_dirty()
+
     def _run_oligohunter(self):
         if self.spectrum is None or self.channel is None:return
         try:
             if self.nmin_spin.value()>self.nmax_spin.value():raise ValueError("Minimum n/length cannot exceed maximum")
+            nterm=self._selected_terminal_group('N')
+            cterm=self._selected_terminal_group('C')
+            include_bare=bool(self._terminal_config.get('include_unmodified',False))
             if self.input_mode_combo.currentIndex()==5:
                 comps=mixed_composition_molecules(self._selected_mix_codes(),self.nmin_spin.value(),self.nmax_spin.value())
                 if len(comps)>5000:raise ValueError(f"This selection generates {len(comps)} compositions. Reduce the amino-acid set or maximum length (limit 5000).")
-                targets=[SearchTarget(label=label,neutral_mass=mol.exact_mass,formula=mol.formula,n=length,composition=label,possible_sequences=seq_count) for length,label,mol,seq_count in comps]
-                result=search_targets(self.spectrum,self.channel,targets,polarity=self.channel.polarity,charge=self.charge_spin.value(),tolerance=self.tolerance_spin.value(),tolerance_unit=self.tolerance_unit_combo.currentText(),isotope_matching=self.isotope_check.isChecked(),isotope_max_index=self.isotope_max_spin.value(),search_mode="mixed amino-acid compositions",monomer_name="Mixed AA composition",n_min=self.nmin_spin.value(),n_max=self.nmax_spin.value())
+                targets=[]
+                for length,label,mol,seq_count in comps:
+                    base=SearchTarget(label=label,neutral_mass=mol.exact_mass,formula=mol.formula,
+                                      n=length,composition=label,possible_sequences=seq_count,
+                                      total_residues=length)
+                    modified=nterm is not None or cterm is not None
+                    if modified:
+                        targets.append(add_terminals_to_target(base,n_terminal=nterm,c_terminal=cterm))
+                    if not modified or include_bare:
+                        targets.append(base)
+                if len(targets)>5000:
+                    raise ValueError(f'This search generates {len(targets)} targets; reduce the AA set or chain range (limit 5000).')
+                result=search_targets(self.spectrum,self.channel,targets,polarity=self.channel.polarity,charge=self.charge_spin.value(),tolerance=self.tolerance_spin.value(),tolerance_unit=self.tolerance_unit_combo.currentText(),isotope_matching=self.isotope_check.isChecked(),isotope_max_index=self.isotope_max_spin.value(),search_mode="mixed amino-acid terminal compositions" if nterm or cterm else "mixed amino-acid compositions",monomer_name="Mixed AA composition",n_min=self.nmin_spin.value(),n_max=self.nmax_spin.value())
             else:
                 mol=self._resolve_regular_molecule(); self._show_molecule_summary(mol)
-                result=run_oligohunter(self.spectrum,self.channel,monomer_mass=mol.exact_mass,monomer_formula=mol.formula,monomer_name=mol.name,n_min=self.nmin_spin.value(),n_max=self.nmax_spin.value(),polarity=self.channel.polarity,charge=self.charge_spin.value(),tolerance=self.tolerance_spin.value(),tolerance_unit=self.tolerance_unit_combo.currentText(),isotope_matching=self.isotope_check.isChecked(),isotope_max_index=self.isotope_max_spin.value())
+                result=run_oligohunter(self.spectrum,self.channel,monomer_mass=mol.exact_mass,monomer_formula=mol.formula,monomer_name=mol.name,n_min=self.nmin_spin.value(),n_max=self.nmax_spin.value(),polarity=self.channel.polarity,charge=self.charge_spin.value(),tolerance=self.tolerance_spin.value(),tolerance_unit=self.tolerance_unit_combo.currentText(),isotope_matching=self.isotope_check.isChecked(),isotope_max_index=self.isotope_max_spin.value(),n_terminal=nterm,c_terminal=cterm,
+                                       include_unmodified=include_bare)
                 result.settings["molecule_source"]=mol.source
+            if nterm or cterm:
+                import json
+                result.settings['terminal_config']=json.dumps(self._terminal_config,sort_keys=True)
+                result.settings['terminal_length_definition']='n counts repeat units only; terminal building blocks add one residue each'
             self.oligo_result=result; self._show_dataframe(result.dataframe()); self.export_results_btn.setEnabled(True); self.tabs.setCurrentWidget(self.results_page); self.statusBar().showMessage(f"OligoHunter completed: {len(result.hits)} targets, ±{result.tolerance:g} {result.tolerance_unit}")
         except Exception as exc:self._show_error(exc)
 
     def _result_preset_columns(self,name):
+        terminal_info=(['n_terminal','c_terminal','total_residues','formula']
+            if self.oligo_result is not None and any(
+                h.n_terminal is not None or h.c_terminal is not None for h in self.oligo_result.hits)
+            else [])
         presets={
-            "Basic":["target","n","expected_mz","observed_mz","relative_intensity","status"],
+            "Basic":["target","n",*terminal_info,"expected_mz","observed_mz","relative_intensity","status"],
             "Quantitation":["target","n","expected_mz","observed_mz","intensity","window_sum","relative_intensity","persistence_pct","local_background","signal_to_background","status","evidence_basis"],
             "Isotope":["target","n","formula","expected_mz","observed_mz","error_ppm","relative_intensity","isotope_support","isotope_score","isotope_peaks_matched","isotope_note","status"],
             "Full":list(self._result_raw_columns),
@@ -2677,7 +3004,7 @@ class MainWindow(QtWidgets.QMainWindow):
             for c,col in enumerate(display.columns):
                 value=display.iloc[r,c]; text="—" if pd.isna(value) else (f"{value:.6g}" if isinstance(value,(float,np.floating)) else str(value)); self.results_table.setItem(r,c,QtWidgets.QTableWidgetItem(text))
         self.results_table.resizeColumnsToContents(); self.results_table.blockSignals(False)
-        tips={"Relative Intensity":"Normalized to the strongest target-window peak in this search; not percent composition.","Persistence Pct":"Percent of raw scans with positive signal in the target window; unavailable for pre-aggregated CSV spectra.","Signal To Background":"Target peak intensity divided by local median background.","Isotope Support":"Optional formula-based supporting evidence; never a required identification gate.","Isotope Score":"Agreement of observed M+1/M+2… ratios with the theoretical formula envelope; supporting evidence only.","Possible Sequences":"Number of ordered amino-acid sequences that share this MS1 composition.","Status":"Mass-window evidence class only; not chemical identification.","Evidence Basis":"Exact row-specific reason for the mass-window evidence class."}
+        tips={"Relative Intensity":"Normalized to the strongest target-window peak in this search; not percent composition.","Persistence Pct":"Percent of raw scans with positive signal in the target window; unavailable for pre-aggregated CSV spectra.","Signal To Background":"Target peak intensity divided by local median background.","Isotope Support":"Optional formula-based supporting evidence; never a required identification gate.","Isotope Score":"Agreement of observed M+1/M+2… ratios with the theoretical formula envelope; supporting evidence only.","Possible Sequences":"Number of ordered amino-acid sequences that share this MS1 composition.","N Terminal":"Optional N-terminal initiator or end cap; see analysis settings for its formula and coupling rule.","C Terminal":"Optional C-terminal building block or ester cap; see analysis settings for its formula and coupling rule.","Total Residues":"Total molecule-derived residues; n counts only the repeated base units, excluding terminal starter blocks.","Status":"Mass-window evidence class only; not chemical identification.","Evidence Basis":"Exact row-specific reason for the mass-window evidence class."}
         for col,label in enumerate(display.columns):
             item=self.results_table.horizontalHeaderItem(col)
             if item is not None and label in tips:item.setToolTip(tips[label])

@@ -1,3 +1,11 @@
+## v6.1.7 — performance/lifecycle audit
+
+- Full Linux/headless test suite: **180 passed, 5 skipped** (PySide6 GUI integration unavailable here).
+- Session v2 tests: lossless numeric data, old embedded file compatibility, shared checkpoint assets, cache reuse without repacking, missing/corrupt asset failure, archive path sanitization and cleanup safety.
+- Spyder launcher tested with a simulated Qt host to check repeated window creation and event-loop ownership; *this does not validate native Windows Qt stability*.
+- Synthetic 400k-point × 2-scan benchmark documented in `V617_TOOLKIT_AUDIT.md`.
+- Run `python tools/check_v617_qt_lifecycle_windows.py` and repeat Spyder `%runfile` manually on the Windows lab PC.
+
 ## v6.1.5 — compact annotation workspace and OligoHunter labels
 
 - MS annotation panel now provides separate **Manual annotations**, **Automatic m/z labels**, and **Defined peaks** sub-tabs, so tables no longer compete vertically for space.
